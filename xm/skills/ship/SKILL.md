@@ -1,6 +1,7 @@
 ---
 name: ship
 description: Release automation — commit squash, version bump, changelog, push, GitHub release. Works with any project.
+disable-model-invocation: true
 ---
 
 <Purpose>
