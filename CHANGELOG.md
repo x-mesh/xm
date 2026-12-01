@@ -10,6 +10,14 @@ bumps shipped in each marketplace release.
 
 ## [Unreleased]
 
+## [2.54.2] - 2026-12-01
+
+### Changed
+
+- **xm:** `xm:ship` runs only when you type `/xm:ship`. The skill sets `disable-model-invocation: true`, so Claude no longer selects it through the Skill tool. A bare `/ship` stays with Claude Code's built-in command.
+
+Plugin versions: xm 2.54.2.
+
 ## [2.41.2] - 2026-10-18
 
 ### Added
