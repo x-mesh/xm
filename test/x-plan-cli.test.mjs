@@ -370,6 +370,18 @@ describe('x-plan questions schema_version 2', () => {
     expect(storedQuestions(dir, id)).toMatchObject({ schema_version: 2, items: [{ id: 'Q1', status: 'open' }] });
   }));
 
+  test('a schema_version 1 session with an answered question refuses schema_version 2 even when every new item is open', () => withDir((dir) => {
+    const plan = { ...JSON.parse(seed), status: 'incomplete', executable: false, unresolved_questions: ['Which format?', 'Which owner?'] };
+    expect(run(['--persist', '--mode', 'standard'], JSON.stringify(plan), {}, dir).status).toBe(0);
+    const id = sessionIds(dir)[0];
+    const legacy = [{ id: 'Q1', text: 'Which format?', kind: 'user_owned', status: 'answered', answer: 'JSON' }, { id: 'Q2', text: 'Which owner?', kind: 'user_owned', status: 'open', answer: null }];
+    expect(resume(dir, id, legacy, 1).status).toBe(0);
+    const moved = resume(dir, id, [userQuestion('Q1'), userQuestion('Q2')]);
+    expect(moved.status).toBe(1);
+    expect(moved.stderr).toContain('keep schema_version 1');
+    expect(storedQuestions(dir, id)).toEqual({ schema_version: 1, items: legacy });
+  }));
+
   test('generates schema_version 1 questions from unresolved_questions and resumes that session with schema_version 1', () => withDir((dir) => {
     const plan = { ...JSON.parse(seed), status: 'incomplete', executable: false, unresolved_questions: ['Which format?', 'Which owner?'] };
     const created = run(['--persist', '--mode', 'standard'], JSON.stringify(plan), {}, dir);

@@ -97,6 +97,7 @@ function saveSession(plan, root, options) {
   if (questions && !sessionId && questions.schema_version !== 2) throw new Error('new plan sessions require questions schema_version 2, got ' + questions.schema_version);
   if (questions && storedQuestions?.schema_version === 2 && questions.schema_version !== 2) throw new Error('plan session questions use schema_version 2; refusing schema_version ' + questions.schema_version);
   const storedItems = Array.isArray(storedQuestions?.items) ? storedQuestions.items : [];
+  if (questions && storedQuestions && storedQuestions.schema_version !== 2 && questions.schema_version === 2 && storedItems.some((entry) => entry.status === 'answered')) throw new Error('plan session cannot move to schema_version 2: it stores answered questions with schema_version ' + storedQuestions.schema_version + '; keep schema_version ' + storedQuestions.schema_version + ' for this session');
   for (const item of questionItems) {
     if (!['discoverable', 'user_owned', 'safe_default', 'blocking_unknown'].includes(item.kind)) throw new Error('invalid question kind: ' + item.kind);
     if (!['open', 'answered'].includes(item.status)) throw new Error('invalid question status: ' + item.status);
