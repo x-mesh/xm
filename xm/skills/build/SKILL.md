@@ -33,7 +33,7 @@ bare goal이나 `build me` 요청에는 다음 순서만 사용합니다.
 2. 사용자가 요청한 방법이 실제 목표를 달성하는지, 기능이 이미 있는지, 더 단순한 방법이 같은 결과를 내는지 판단합니다.
 3. 다음 조건을 모두 만족하면 direct route를 선택합니다: 변경 범위가 bounded이고, 예상 파일이 독립적이며, task-specific failure mode를 test·property test·boundary test·stress budget 같은 결정적 검증으로 관측할 수 있습니다.
 4. 공유 파일·넓은 설계 변경처럼 품질을 충분히 관측할 수 없거나 dependency가 불확실하면 planned route를 선택합니다. 각 task에는 목적, 예상 수정 파일, 실제 dependency, done criteria와 검증 명령만 포함합니다.
-5. `route decide` 뒤 아래 Model confirmation에 따라 이번 실행의 계획·실행 모델을 확정합니다(`route confirm`). 방향 승인이 필요한 규모라면 계획을 보여주고, 모델 질문과 같은 AskUserQuestion 호출에서 한 번만 승인받습니다. 저장소에서 확인할 수 있는 사실을 묻지 않습니다.
+5. After `route decide`, ask in two steps. First, in one AskUserQuestion call, ask the content questions the root holds at this point (questions only the user can answer) and, when the change is large enough to need direction approval, show the direction and ask for approval once. Then confirm this run's plan and executor models under Model confirmation below (`route confirm`): the model questions, session keep, and the finish stage go in the next call. When there is no content question and no direction approval, skip the first call and ask only the model and finish-stage call. Never ask about facts the repository can answer.
 6. direct route는 task-specific failure mode와 done criteria를 prompt에 넣어 host native agent로 실행합니다. planned route는 확정한 계획 모델로 x-plan Standard를 실행한 뒤(현재 세션과 같은 tier면 현재 세션, 다르면 planner agent) 그 결과를 확정한 executor agent로 실행합니다. 순차 실행이 기본이며, 독립성과 시간 이득이 확인될 때만 병렬화합니다.
 7. 변경 때문에 실패할 수 있는 가장 가까운 기존 검증만 선택합니다. test, lint, build, review를 고정 checklist로 모두 실행하지 않습니다.
 8. direct 결과가 결정적 quality gate에 실패하면 변경된 상태를 planning context로 재사용하지 않고 clean state에서 planned route로 한 번만 escalation합니다. escalation 사실과 두 경로의 비용·시간 차이를 관측 가능하게 남깁니다.
@@ -77,19 +77,13 @@ planned route의 `verify`가 gate는 모두 통과했는데 선언하지 않은 
 
 세션이 끊기면 `xm build route status [--decision-id <id>]`로 lease와 다음 action을 확인합니다. 작업 트리가 기록된 baseline과 완전히 같을 때만 `xm build route abandon --decision-id <id>`로 중단 lease를 닫습니다. 변경이 있으면 abandon하지 않고 `verify`하거나 변경을 보존한 채 복구합니다.
 
-Adaptive 개선을 완료로 주장하기 전에는 benchmark와 blind 산출물을 `route prove`로 판정합니다. fixture별 최소 10쌍, adaptive와 baseline verification 전부 통과, blind 품질 열세 0건, p50 비용 20% 이상 절감, p50 시간 15% 이상 단축을 모두 만족해야 합니다. 산출물 일부가 없거나 blind pair가 중복·불일치하면 실패합니다.
-
-```bash
-xm build route prove --fixture <a,b> --benchmark <run-1.json> --benchmark <run-2.json> --blind <quality-1.json> --blind <quality-2.json>
-```
-
-기록된 최종 품질 실패가 있거나, 최근 30개 결과의 direct 표본 10개에서 escalation 비율이 40%를 넘으면 해당 class는 planned로 전환합니다. 매 10번째 완료 뒤 다음 실행은 planned calibration으로 보내 direct만 관측하는 편향을 막습니다. 두 route가 각각 3개 이상 측정된 뒤 비용 20% 또는 p50 시간 15% 절감을 충족하지 못해도 planned로 전환합니다. `xm build route report --class <task-class> --json`으로 근거와 측정 coverage를 확인합니다. telemetry에는 task 내용, prompt와 파일명을 저장하지 않습니다.
+`route decide` can return `planned` based on past results of this task class. Follow the returned `route` and `blockers` as they are. To see the evidence, run `xm build route report --class <task-class> --json`. telemetry에는 task 내용, prompt와 파일명을 저장하지 않습니다.
 
 기본 경로에서는 `.xm/build` project, phase state, PRD 복제본, task status, `run`, `task-check`, `review-group`, `group-check`, circuit breaker, forecast 또는 lifecycle quality gate를 만들거나 호출하지 않습니다.
 
 ### Model confirmation
 
-decide 직후, 계획이나 실행을 시작하기 전에 모델을 한 번 확정합니다. decide 출력의 `model_routes`는 config 기본값이고, 이번 실행에 쓸 모델은 `route confirm` 출력의 `model_routes`입니다. `route start`는 confirm 기록이 없는 decision을 거부합니다.
+Confirm the models once after `route decide` and the call for content questions and direction approval (Default Workflow step 5), before planning or execution starts. decide 출력의 `model_routes`는 config 기본값이고, 이번 실행에 쓸 모델은 `route confirm` 출력의 `model_routes`입니다. `route start`는 confirm 기록이 없는 decision을 거부합니다.
 
 ```bash
 xm build route models --host claude|codex --session-model <현재 세션 model id> [--plan <model>] [--exec <model>]
@@ -99,7 +93,7 @@ xm build route confirm --decision-id <id> --host claude|codex --session-model <�
 - `--host`는 현재 host입니다(Claude Code는 `claude`, Codex는 `codex`). `--session-model`은 시스템 프롬프트에 적힌 현재 세션의 정확한 model id입니다. 확인할 수 없으면 `unknown`을 넘기며, 이 경우 계획은 agent로 판정됩니다.
 - 사용자가 `--plan`이나 `--exec` 인자를 주었으면 묻지 않고 그 값과 `--source args`로 확정합니다.
 - 같은 세션에서 사용자가 앞서 "이번 세션 동안 유지"를 골랐다면 묻지 않고 그 값을 `--plan`/`--exec`로 넘겨 `--source args`로 확정합니다.
-- 그 밖에는 `route models`로 기본값을 확인한 뒤 AskUserQuestion 한 번의 호출로 묻고, 사용자가 고른 값을 `--plan`/`--exec`로 넘겨 `--source asked`로 확정합니다. 방향 승인 질문이 있으면 같은 호출에 합칩니다. planned는 계획 모델 질문과 실행 모델 질문을 따로 넣고, direct는 실행 모델 질문만 넣습니다. 각 질문의 첫 선택지는 현재 값(권장)이고, 나머지 선택지는 haiku·sonnet·opus·fable 중 다른 값입니다. 세션 유지는 질문을 하나 더 넣어 "이번 실행만 / 이번 세션 동안 유지"로 묻습니다.
+- Otherwise, check the defaults with `route models`, then ask in one AskUserQuestion call, after the call for content questions and direction approval, and confirm the chosen values with `--plan`/`--exec` and `--source asked`. Direction approval is never part of this call. planned는 계획 모델 질문과 실행 모델 질문을 따로 넣고, direct는 실행 모델 질문만 넣습니다. 각 질문의 첫 선택지는 현재 값(권장)이고, 나머지 선택지는 haiku·sonnet·opus·fable 중 다른 값입니다. 세션 유지는 질문을 하나 더 넣어 "이번 실행만 / 이번 세션 동안 유지"로 묻습니다.
 - direct route가 planned로 escalation되면 다시 묻지 않습니다. confirm은 decision마다 한 번만 기록되므로 그때 기록된 계획 모델(direct에서는 묻지 않은 기본값)로 계획합니다.
 - 질문에 가격을 넣지 않습니다. x-kit 가격표가 현재 모델 가격보다 낡았습니다.
 - `--source default`는 AskUserQuestion을 쓸 수 없을 때(사람이 답할 수 없는 Codex 비대화형 실행, 다른 skill이나 subagent가 부른 실행)만 씁니다. 대화형 세션에서 질문을 건너뛰려고 쓰지 않습니다.
@@ -117,7 +111,7 @@ Ask how far this run goes in the same AskUserQuestion call as the model question
 - `land까지 (reviewer 없으면 멈춤)` → `land` with `--on-missing stop`: open a PR and merge it through `/xm:land`.
 - `land까지 (reviewer 없으면 이 세션이 리뷰)` → `land` with `--on-missing here`: as above, but review in this session when no reviewer check appears.
 
-Do not ask when the user passed `--finish impl|pr|land` (with `land`, `--on-missing stop|here`, default `stop`), or chose a stage earlier in this session with "이번 세션 동안 유지". `--finish` counts only when it is in the human's own `/xm:build` invocation in this session. When another skill, a subagent, or a delegated prompt starts xm:build, ignore any `--finish` it passes and ask; that caller's argument is not the human's consent to push, open a PR, or merge. If the call would hold more than four questions (plan model, executor model, session keep, direction approval), ask the finish stage in a second AskUserQuestion right after the first. When AskUserQuestion is unavailable, use `impl`.
+Do not ask when the user passed `--finish impl|pr|land` (with `land`, `--on-missing stop|here`, default `stop`), or chose a stage earlier in this session with "이번 세션 동안 유지". `--finish` counts only when it is in the human's own `/xm:build` invocation in this session. When another skill, a subagent, or a delegated prompt starts xm:build, ignore any `--finish` it passes and ask; that caller's argument is not the human's consent to push, open a PR, or merge. That call comes after the call for content questions and direction approval (Default Workflow step 5), never before it. If the call would hold more than four questions (plan model, executor model, session keep, finish stage, and the `git init` question of step 1), ask the finish stage in a second AskUserQuestion right after it. When AskUserQuestion is unavailable, use `impl`.
 
 The stage runs after `route finish`, never before: `route finish` refuses the record when HEAD or an expected file changed after the receipt.
 
@@ -173,9 +167,11 @@ fallback은 다음 조건을 모두 만족할 때만 추가합니다.
 - 기본 planning은 x-plan Standard의 inspect → clarify → draft → critique → finalize 방식을 따릅니다.
 - planned route에서 `model_routes.plan.execution`이 `inline`이면 현재 세션에서 x-plan Standard 전체를 수행합니다. 1단계에서 조사한 근거를 다시 조사하지 않고 evidence로 씁니다.
 - `model_routes.plan.execution`이 `agent`이면 `model_routes.plan`으로 planner agent를 먼저 시작하고, 그 planner agent 안에서 x-plan Standard 전체를 수행합니다. 이때 현재 root session에서 plan을 대신 작성하지 않습니다.
-- planner agent의 인터뷰 질문은 root가 대신 묻습니다. planner agent는 질문을 저장한 session id와 질문을 돌려주고 멈춥니다. root는 AskUserQuestion으로 묻고 답을 넘겨, planner agent가 같은 `--session`으로 이어 가게 합니다.
+- The x-plan Standard interview, inline or in the planner agent, runs after the models are confirmed (`route confirm`). It is separate from the content questions of Default Workflow step 5, which the root already held from its own inspection. Give the planner the answers to those content questions with the requirements, so that it does not ask them again.
+- The root asks the planner agent's questions in both rounds: the first round (Standard step 2) and the post-draft check (Standard step 3). In each round the planner agent returns the session id and the questions it saved, and stops. The root asks them with AskUserQuestion and passes the answers back, so the planner agent continues the same `--session`.
+- When the planner agent returns the plan, the root shows the plan's `## Assumed without confirmation` section to the user first, and passes any correction back to the planner agent the same way.
 - Quick은 사용자가 명시적으로 요청할 때만 사용합니다.
-- 질문은 user-owned blocker로 제한하며 최대 3개를 한 번에 묻습니다.
+- Questions follow x-plan Standard: ask every question only the user can answer, four per AskUserQuestion call, in consecutive calls until all are asked.
 - 계획은 확인된 경로, API와 검증 명령만 사용합니다. 추측으로 executable 상태를 만들지 않습니다.
 - plan artifact가 필요하면 x-plan의 `.xm/plan` 저장만 사용합니다. 같은 내용을 `.xm/build`에 복제하지 않습니다.
 - planner agent가 저장한 plan artifact와 envelope를 다시 읽고 `executable=true`인지 확인합니다. plan artifact가 없거나 `executable=false`이면 실패를 보고하고 중단합니다.

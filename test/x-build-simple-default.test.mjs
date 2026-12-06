@@ -23,14 +23,14 @@ describe('x-build simple default workflow', () => {
     expect(buildSkill).toContain('route start --decision-id <id> --fallback');
     expect(buildSkill).toContain('xm build route status');
     expect(buildSkill).toContain('route abandon --decision-id <id>');
-    expect(buildSkill).toContain('xm build route prove');
+    expect(buildSkill).not.toContain('route prove');
     expect(buildSkill).toContain('model_routes.plan.model_by_vendor.claude');
     expect(buildSkill).toContain('model_routes.execute.model_by_vendor.claude');
     expect(buildSkill).toContain('executable=true');
     expect(buildSkill).toContain('plan artifact가 없거나');
-    expect(buildSkill).toContain('escalation 비율이 40%');
-    expect(buildSkill).toContain('비용 20%');
-    expect(buildSkill).toContain('p50 시간 15%');
+    expect(buildSkill).toContain('`route decide` can return `planned` based on past results of this task class. Follow the returned `route` and `blockers`');
+    expect(buildSkill).not.toContain('비용 20%');
+    expect(buildSkill).not.toContain('p50 시간 15%');
     expect(buildSkill).toContain('Legacy experimental opt-in only');
     expect(buildSkill).toContain('`plan ...`: x-plan과 동일한 engine');
     expect(buildSkill).toContain('`legacy-plan ...`');
