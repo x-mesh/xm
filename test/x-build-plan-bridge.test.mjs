@@ -148,7 +148,7 @@ describe('xm build plan bridge', () => {
       const file = join(cwd, 'envelope.json');
       writeFileSync(file, JSON.stringify(executableEnvelope()));
       writeFileSync(join(cwd, 'ev.json'), JSON.stringify({ schema_version: 1, items: [{ id: 'E1', path: 'src/api.mjs', note: 'entry point' }] }));
-      writeFileSync(join(cwd, 'q.json'), JSON.stringify({ schema_version: 1, items: [] }));
+      writeFileSync(join(cwd, 'q.json'), JSON.stringify({ schema_version: 2, items: [] }));
       writeFileSync(join(cwd, 'cr.json'), JSON.stringify({ schema_version: 1, status: 'passed', findings: [] }));
       const session = ['--persist', '--mode', 'standard', '--file', file, '--evidence', join(cwd, 'ev.json'), '--questions', join(cwd, 'q.json'), '--critique', join(cwd, 'cr.json')];
 

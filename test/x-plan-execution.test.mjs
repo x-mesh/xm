@@ -57,3 +57,30 @@ describe('PlanEnvelope execution lanes', () => {
     expect(renderPlan(plan)).toContain('## Execution\n\n- Merge lanes in task order\n- Command timeout: 900 s\n- Lanes: on');
   });
 });
+
+describe('renderPlan assumptions', () => {
+  const withAssumptions = (assumptions) => normalizePlanEnvelope({ ...base(), assumptions });
+
+  test('puts non-high assumptions in Assumed without confirmation and keeps high ones under Assumptions', () => {
+    const text = renderPlan(withAssumptions([
+      { id: 'A1', text: 'api is stable', confidence: 'high', evidence: 'docs' },
+      { id: 'A2', text: 'cache is warm', confidence: 'low' },
+      { id: 'A3', text: 'users read logs', confidence: 'medium' },
+    ]));
+    expect(text).toContain('## Assumed without confirmation\n\n- [A2] cache is warm (low)\n- [A3] users read logs (medium)');
+    expect(text).toContain('## Assumptions\n\n- [A1] api is stable (high) — docs');
+  });
+
+  test('omits Assumed without confirmation when every assumption is high', () => {
+    const text = renderPlan(withAssumptions([{ id: 'A1', text: 'api is stable', confidence: 'high' }]));
+    expect(text).not.toContain('## Assumed without confirmation');
+    expect(text).toContain('## Assumptions\n\n- [A1] api is stable (high)');
+  });
+
+  test('renders Assumed without confirmation before Requirements and omits an empty Assumptions', () => {
+    const text = renderPlan(withAssumptions([{ id: 'A1', text: 'cache is warm', confidence: 'low' }]));
+    expect(text.indexOf('## Assumed without confirmation')).toBeGreaterThan(-1);
+    expect(text.indexOf('## Assumed without confirmation')).toBeLessThan(text.indexOf('## Requirements'));
+    expect(text).not.toContain('## Assumptions');
+  });
+});

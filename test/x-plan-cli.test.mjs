@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 
 const CLI = join(import.meta.dirname, '..', 'x-plan', 'lib', 'x-plan-cli.mjs');
 const run = (args, stdin, env = {}, cwd = import.meta.dirname) => spawnSync('node', [CLI, ...args], { cwd, input: stdin, encoding: 'utf8', env: { ...process.env, ...env } });
+const userQuestion = (id, fields = {}) => ({ id, text: 'Format?', kind: 'user_owned', status: 'open', answer: null, recommended_default: 'JSON', origin: 'design_choice', ...fields });
 
 describe('x-plan CLI', () => {
   test('shows a readable plan and persists a parseable artifact by default', () => {
@@ -135,7 +136,7 @@ describe('x-plan CLI', () => {
     const questions = join(dir, 'questions.json');
     const seed = run(['--json', '--no-save', 'Build export']);
     writeFileSync(evidence, JSON.stringify({ schema_version: 1, items: [{ kind: 'path', value: 'src/export.mjs', verified: true }] }));
-    writeFileSync(questions, JSON.stringify({ schema_version: 1, items: [] }));
+    writeFileSync(questions, JSON.stringify({ schema_version: 2, items: [] }));
     try {
       const initialized = run(['--persist', '--mode', 'standard', '--output', session, '--evidence', evidence, '--questions', questions], seed.stdout, {}, dir);
       expect(initialized.status).toBe(0);
@@ -169,7 +170,7 @@ describe('x-plan CLI', () => {
     const questions = join(dir, 'questions.json');
     const critique = join(dir, 'critique.json');
     writeFileSync(evidence, JSON.stringify({ schema_version: 1, items: [{ kind: 'path', value: 'src/export.mjs', verified: true }] }));
-    writeFileSync(questions, JSON.stringify({ schema_version: 1, items: [{ id: 'Q1', text: 'Format?', kind: 'user_owned', status: 'open', answer: null }] }));
+    writeFileSync(questions, JSON.stringify({ schema_version: 2, items: [userQuestion('Q1')] }));
     writeFileSync(critique, JSON.stringify({ schema_version: 1, status: 'not_recorded', findings: [] }));
     try {
       const r = run(['--persist', '--mode', 'standard', '--evidence', evidence, '--questions', questions, '--critique', critique], envelope.stdout, {}, dir);
@@ -207,7 +208,7 @@ describe('x-plan CLI', () => {
     const questions = join(dir, 'questions.json');
     const critique = join(dir, 'critique.json');
     writeFileSync(evidence, JSON.stringify({ schema_version: 1, items: [{ kind: 'path', value: 'src/export.mjs', verified: true }] }));
-    writeFileSync(questions, JSON.stringify({ schema_version: 1, items: [] }));
+    writeFileSync(questions, JSON.stringify({ schema_version: 2, items: [] }));
     writeFileSync(critique, JSON.stringify({ schema_version: 1, status: 'not_recorded', findings: [] }));
     try {
       const first = run(['--persist', '--mode', 'standard', '--evidence', evidence, '--questions', questions, '--critique', critique], input.stdout, {}, dir);
@@ -219,15 +220,16 @@ describe('x-plan CLI', () => {
       expect(JSON.parse(readFileSync(join(dir, '.xm', 'plan', id, 'manifest.json'), 'utf8')).phase).toBe('clarify');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
-  test('standard limits an interview round to three classified questions', () => {
+  test('standard saves every user question in one round', () => {
     const dir = mkdtempSync(join(tmpdir(), 'x-plan-questions-'));
     const input = run(['--json', '--no-save', 'Build export']);
     const questions = join(dir, 'questions.json');
-    writeFileSync(questions, JSON.stringify({ schema_version: 1, items: Array.from({ length: 4 }, (_, index) => ({ id: 'Q' + index, text: 'Question', kind: 'user_owned', status: 'open', answer: null })) }));
+    writeFileSync(questions, JSON.stringify({ schema_version: 2, items: Array.from({ length: 5 }, (_, index) => userQuestion('Q' + (index + 1))) }));
     try {
       const r = run(['--persist', '--mode', 'standard', '--questions', questions], input.stdout, {}, dir);
-      expect(r.status).toBe(1);
-      expect(r.stderr).toContain('at most 3 planning questions');
+      expect(r.status, r.stderr).toBe(0);
+      const id = readdirSync(join(dir, '.xm', 'plan'))[0];
+      expect(JSON.parse(readFileSync(join(dir, '.xm', 'plan', id, 'questions.json'), 'utf8')).items).toHaveLength(5);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   test('standard finalizes an executable plan only with evidence, answers, and passing critique', () => {
@@ -243,13 +245,152 @@ describe('x-plan CLI', () => {
       steps: [['T1']], validation: { commands: ['bun test'], requirement_refs: [] }, disagreements: [], unresolved_questions: [], provenance: {},
     };
     writeFileSync(evidence, JSON.stringify({ schema_version: 1, items: [{ kind: 'path', value: 'src/export.mjs', verified: true }] }));
-    writeFileSync(questions, JSON.stringify({ schema_version: 1, items: [{ id: 'Q1', text: 'Format?', kind: 'user_owned', status: 'answered', answer: 'JSON' }] }));
+    writeFileSync(questions, JSON.stringify({ schema_version: 2, items: [userQuestion('Q1')] }));
     writeFileSync(critique, JSON.stringify({ schema_version: 1, status: 'passed', findings: [] }));
     try {
-      const r = run(['--persist', '--mode', 'standard', '--evidence', evidence, '--questions', questions, '--critique', critique], JSON.stringify(plan), {}, dir);
-      expect(r.status).toBe(0);
+      const asked = run(['--persist', '--mode', 'standard', '--evidence', evidence, '--questions', questions, '--critique', critique], JSON.stringify({ ...plan, executable: false, status: 'incomplete' }), {}, dir);
+      expect(asked.status, asked.stderr).toBe(0);
       const id = readdirSync(join(dir, '.xm', 'plan'))[0];
+      writeFileSync(questions, JSON.stringify({ schema_version: 2, items: [userQuestion('Q1', { status: 'answered', answer: 'JSON', default_accepted: true })] }));
+      const r = run(['--persist', '--mode', 'standard', '--session', id, '--evidence', evidence, '--questions', questions, '--critique', critique], JSON.stringify(plan), {}, dir);
+      expect(r.status, r.stderr).toBe(0);
       expect(JSON.parse(readFileSync(join(dir, '.xm', 'plan', id, 'manifest.json'), 'utf8')).phase).toBe('finalize');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+describe('x-plan questions schema_version 2', () => {
+  const seed = run(['--json', '--no-save', 'Build export']).stdout;
+  const sessionWith = (dir, items, version = 2) => {
+    const questions = join(dir, 'questions.json');
+    writeFileSync(questions, JSON.stringify({ schema_version: version, items }));
+    return run(['--persist', '--mode', 'standard', '--questions', questions], seed, {}, dir);
+  };
+  const resume = (dir, id, items, version = 2) => {
+    const questions = join(dir, 'questions.json');
+    writeFileSync(questions, JSON.stringify({ schema_version: version, items }));
+    return run(['--persist', '--mode', 'standard', '--session', id, '--questions', questions], seed, {}, dir);
+  };
+  const sessionIds = (dir) => readdirSync(join(dir, '.xm', 'plan'));
+  const storedQuestions = (dir, id) => JSON.parse(readFileSync(join(dir, '.xm', 'plan', id, 'questions.json'), 'utf8'));
+  const withDir = (fn) => { const dir = mkdtempSync(join(tmpdir(), 'x-plan-q2-')); try { fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); } };
+  const expectRefusedWithoutWrite = (dir, r, ...parts) => {
+    expect(r.status).toBe(1);
+    for (const part of parts) expect(r.stderr).toContain(part);
+    for (const id of sessionIds(dir)) expect(existsSync(join(dir, '.xm', 'plan', id, 'questions.json'))).toBe(false);
+  };
+
+  test.each([
+    ['user_owned', 'recommended_default', { recommended_default: undefined }],
+    ['user_owned', 'recommended_default', { recommended_default: '  ' }],
+    ['blocking_unknown', 'recommended_default', { recommended_default: undefined }],
+    ['user_owned', 'origin', { origin: undefined }],
+    ['blocking_unknown', 'origin', { origin: 'guess' }],
+  ])('refuses a %s question without a valid %s', (kind, field, fields) => withDir((dir) => {
+    expectRefusedWithoutWrite(dir, sessionWith(dir, [userQuestion('Q7', { kind, ...fields })]), 'Q7', field);
+  }));
+
+  test('accepts "none — <reason>" as a recommended_default and every origin', () => withDir((dir) => {
+    const origins = ['requirement_check', 'design_choice', 'assumption', 'draft'];
+    const r = sessionWith(dir, origins.map((origin, index) => userQuestion('Q' + (index + 1), { origin, recommended_default: index ? 'JSON' : 'none — depends on the deploy target' })));
+    expect(r.status, r.stderr).toBe(0);
+    expect(storedQuestions(dir, sessionIds(dir)[0]).items).toHaveLength(4);
+  }));
+
+  test('does not require the new fields on safe_default and discoverable items', () => withDir((dir) => {
+    const items = [
+      { id: 'Q1', text: 'Indent?', kind: 'safe_default', status: 'answered', answer: 'two spaces' },
+      { id: 'Q2', text: 'Entry?', kind: 'discoverable', status: 'open', answer: null },
+    ];
+    expect(sessionWith(dir, items).status).toBe(0);
+  }));
+
+  test('answered questions need boolean default_accepted unless the default is none', () => withDir((dir) => {
+    expect(sessionWith(dir, [userQuestion('Q1'), userQuestion('Q2', { recommended_default: 'none — user preference' })]).status).toBe(0);
+    const id = sessionIds(dir)[0];
+    const missing = resume(dir, id, [userQuestion('Q1', { status: 'answered', answer: 'CSV' }), userQuestion('Q2', { recommended_default: 'none — user preference' })]);
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain('Q1');
+    expect(missing.stderr).toContain('default_accepted');
+    expect(storedQuestions(dir, id).items[0].status).toBe('open');
+    const answered = resume(dir, id, [
+      userQuestion('Q1', { status: 'answered', answer: 'CSV', default_accepted: false }),
+      userQuestion('Q2', { recommended_default: 'none — user preference', status: 'answered', answer: 'YAML' }),
+    ]);
+    expect(answered.status, answered.stderr).toBe(0);
+    expect(storedQuestions(dir, id).items.map((item) => item.status)).toEqual(['answered', 'answered']);
+  }));
+
+  test('refuses an answered question that was not saved before it was asked', () => withDir((dir) => {
+    expectRefusedWithoutWrite(dir, sessionWith(dir, [userQuestion('Q1', { status: 'answered', answer: 'JSON', default_accepted: true })]), 'Q1', 'recommended_default');
+    withDir((other) => {
+      expect(sessionWith(other, [userQuestion('Q1')]).status).toBe(0);
+      const id = sessionIds(other)[0];
+      const r = resume(other, id, [userQuestion('Q1'), userQuestion('Q2', { status: 'answered', answer: 'JSON', default_accepted: true })]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('Q2');
+      expect(storedQuestions(other, id).items).toHaveLength(1);
+    });
+  }));
+
+  test('refuses an answered question whose recommended_default changed after it was saved', () => withDir((dir) => {
+    expect(sessionWith(dir, [userQuestion('Q1')]).status).toBe(0);
+    const id = sessionIds(dir)[0];
+    const r = resume(dir, id, [userQuestion('Q1', { recommended_default: 'CSV', status: 'answered', answer: 'CSV', default_accepted: true })]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('Q1');
+    expect(r.stderr).toContain('recommended_default');
+    expect(storedQuestions(dir, id).items[0]).toMatchObject({ status: 'open', recommended_default: 'JSON' });
+  }));
+
+  test('a new session given --questions must use schema_version 2', () => withDir((dir) => {
+    expectRefusedWithoutWrite(dir, sessionWith(dir, [], 1), 'schema_version 2');
+  }));
+
+  test('refuses schema_version 1 questions for a session stored with schema_version 2', () => withDir((dir) => {
+    expect(sessionWith(dir, [userQuestion('Q1')]).status).toBe(0);
+    const id = sessionIds(dir)[0];
+    const r = resume(dir, id, [], 1);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('schema_version');
+    expect(storedQuestions(dir, id)).toMatchObject({ schema_version: 2, items: [{ id: 'Q1' }] });
+  }));
+
+  test('a schema_version 1 session refuses answered schema_version 2 questions but accepts open ones', () => withDir((dir) => {
+    const plan = { ...JSON.parse(seed), status: 'incomplete', executable: false, unresolved_questions: ['Which format?'] };
+    expect(run(['--persist', '--mode', 'standard'], JSON.stringify(plan), {}, dir).status).toBe(0);
+    const id = sessionIds(dir)[0];
+    const answered = resume(dir, id, [userQuestion('Q1', { status: 'answered', answer: 'JSON', default_accepted: true })]);
+    expect(answered.status).toBe(1);
+    expect(answered.stderr).toContain('Q1');
+    expect(answered.stderr).toContain('schema_version 1');
+    expect(storedQuestions(dir, id).schema_version).toBe(1);
+    const open = resume(dir, id, [userQuestion('Q1')]);
+    expect(open.status, open.stderr).toBe(0);
+    expect(storedQuestions(dir, id)).toMatchObject({ schema_version: 2, items: [{ id: 'Q1', status: 'open' }] });
+  }));
+
+  test('a schema_version 1 session with an answered question refuses schema_version 2 even when every new item is open', () => withDir((dir) => {
+    const plan = { ...JSON.parse(seed), status: 'incomplete', executable: false, unresolved_questions: ['Which format?', 'Which owner?'] };
+    expect(run(['--persist', '--mode', 'standard'], JSON.stringify(plan), {}, dir).status).toBe(0);
+    const id = sessionIds(dir)[0];
+    const legacy = [{ id: 'Q1', text: 'Which format?', kind: 'user_owned', status: 'answered', answer: 'JSON' }, { id: 'Q2', text: 'Which owner?', kind: 'user_owned', status: 'open', answer: null }];
+    expect(resume(dir, id, legacy, 1).status).toBe(0);
+    const moved = resume(dir, id, [userQuestion('Q1'), userQuestion('Q2')]);
+    expect(moved.status).toBe(1);
+    expect(moved.stderr).toContain('keep schema_version 1');
+    expect(storedQuestions(dir, id)).toEqual({ schema_version: 1, items: legacy });
+  }));
+
+  test('generates schema_version 1 questions from unresolved_questions and resumes that session with schema_version 1', () => withDir((dir) => {
+    const plan = { ...JSON.parse(seed), status: 'incomplete', executable: false, unresolved_questions: ['Which format?', 'Which owner?'] };
+    const created = run(['--persist', '--mode', 'standard'], JSON.stringify(plan), {}, dir);
+    expect(created.status, created.stderr).toBe(0);
+    const id = sessionIds(dir)[0];
+    expect(storedQuestions(dir, id)).toMatchObject({ schema_version: 1, items: [{ id: 'Q1', kind: 'blocking_unknown' }, { id: 'Q2', kind: 'blocking_unknown' }] });
+    const legacy = [{ id: 'Q1', text: 'Which format?', kind: 'user_owned', status: 'answered', answer: 'JSON' }];
+    const r = resume(dir, id, legacy, 1);
+    expect(r.status, r.stderr).toBe(0);
+    expect(storedQuestions(dir, id)).toEqual({ schema_version: 1, items: legacy });
+  }));
 });

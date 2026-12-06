@@ -2,13 +2,19 @@ function list(values, empty = 'None') {
   return values.length ? values.map((value) => '- ' + value).join('\n') : '- ' + empty;
 }
 
+function assumptionLines(assumptions) {
+  return list(assumptions.map((item) => '[' + item.id + '] ' + item.text + ' (' + item.confidence + ')' + (item.evidence ? ' — ' + item.evidence : '')));
+}
+
 export function renderPlan(plan, { artifactPath = null } = {}) {
+  const confirmed = plan.assumptions.filter((item) => item.confidence === 'high');
+  const unconfirmed = plan.assumptions.filter((item) => item.confidence !== 'high');
   const sections = [
     '# Plan: ' + plan.goal,
     'Status: ' + plan.status + ' · Executable: ' + (plan.executable ? 'yes' : 'no'),
-    '## Decision',
-    plan.decision.selected || 'Not decided',
   ];
+  if (unconfirmed.length) sections.push('## Assumed without confirmation', assumptionLines(unconfirmed));
+  sections.push('## Decision', plan.decision.selected || 'Not decided');
 
   if (plan.decision.alternatives.length) {
     sections.push('### Alternatives', list(plan.decision.alternatives.map((item) => item.name + ': ' + item.rejected_because)));
@@ -22,9 +28,7 @@ export function renderPlan(plan, { artifactPath = null } = {}) {
       ...(plan.execution.lanes ? ['Lanes: on'] : []),
     ]));
   }
-  if (plan.assumptions.length) {
-    sections.push('## Assumptions', list(plan.assumptions.map((item) => '[' + item.id + '] ' + item.text + ' (' + item.confidence + ')' + (item.evidence ? ' — ' + item.evidence : ''))));
-  }
+  if (confirmed.length) sections.push('## Assumptions', assumptionLines(confirmed));
 
   sections.push('## Implementation plan');
   for (let index = 0; index < plan.steps.length; index += 1) {

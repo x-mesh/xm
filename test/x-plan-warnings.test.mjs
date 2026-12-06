@@ -34,7 +34,7 @@ function session(dir) {
   const questions = join(dir, 'questions.json');
   const critique = join(dir, 'critique.json');
   writeFileSync(evidence, JSON.stringify({ schema_version: 1, items: [{ kind: 'path', value: 'src/export.mjs', verified: true }] }));
-  writeFileSync(questions, JSON.stringify({ schema_version: 1, items: [] }));
+  writeFileSync(questions, JSON.stringify({ schema_version: 2, items: [] }));
   writeFileSync(critique, JSON.stringify({ schema_version: 1, status: 'passed', findings: [] }));
   return ['--persist', '--mode', 'standard', '--evidence', evidence, '--questions', questions, '--critique', critique];
 }

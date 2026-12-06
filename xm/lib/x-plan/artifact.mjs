@@ -93,11 +93,24 @@ function saveSession(plan, root, options) {
   const questionItems = Array.isArray(questionArtifact.items) ? questionArtifact.items : [];
   if (!Array.isArray(evidenceArtifact.items)) throw new Error('evidence.items must be an array');
   if (!Array.isArray(questionArtifact.items)) throw new Error('questions.items must be an array');
-  if (questionItems.length > 3) throw new Error('at most 3 planning questions are allowed per interview round');
+  const storedQuestions = readJSON(join(sessionPath, 'questions.json'), null);
+  if (questions && !sessionId && questions.schema_version !== 2) throw new Error('new plan sessions require questions schema_version 2, got ' + questions.schema_version);
+  if (questions && storedQuestions?.schema_version === 2 && questions.schema_version !== 2) throw new Error('plan session questions use schema_version 2; refusing schema_version ' + questions.schema_version);
+  const storedItems = Array.isArray(storedQuestions?.items) ? storedQuestions.items : [];
+  if (questions && storedQuestions && storedQuestions.schema_version !== 2 && questions.schema_version === 2 && storedItems.some((entry) => entry.status === 'answered')) throw new Error('plan session cannot move to schema_version 2: it stores answered questions with schema_version ' + storedQuestions.schema_version + '; keep schema_version ' + storedQuestions.schema_version + ' for this session');
   for (const item of questionItems) {
     if (!['discoverable', 'user_owned', 'safe_default', 'blocking_unknown'].includes(item.kind)) throw new Error('invalid question kind: ' + item.kind);
     if (!['open', 'answered'].includes(item.status)) throw new Error('invalid question status: ' + item.status);
     if (item.status === 'answered' && !String(item.answer || '').trim()) throw new Error('answered questions require a non-empty answer');
+    if (questionArtifact.schema_version !== 2 || !['user_owned', 'blocking_unknown'].includes(item.kind)) continue;
+    if (typeof item.recommended_default !== 'string' || !item.recommended_default.trim()) throw new Error('question ' + item.id + ' requires recommended_default (use "none — <reason>" when there is no default)');
+    if (!['requirement_check', 'design_choice', 'assumption', 'draft'].includes(item.origin)) throw new Error('question ' + item.id + ' requires origin (requirement_check, design_choice, assumption, or draft), got ' + item.origin);
+    if (item.status !== 'answered') continue;
+    if (!item.recommended_default.startsWith('none') && typeof item.default_accepted !== 'boolean') throw new Error('answered question ' + item.id + ' requires boolean default_accepted');
+    if (storedQuestions && storedQuestions.schema_version !== 2) throw new Error('answered question ' + item.id + ' cannot move to schema_version 2: this plan session stores questions with schema_version ' + storedQuestions.schema_version + '; keep schema_version ' + storedQuestions.schema_version + ' for this session');
+    const stored = storedItems.find((entry) => entry.id === item.id);
+    if (!stored) throw new Error('answered question ' + item.id + ' must be saved with its recommended_default before it is answered');
+    if (stored.recommended_default !== item.recommended_default) throw new Error('answered question ' + item.id + ' changed recommended_default after it was saved');
   }
   if (!['not_recorded', 'passed', 'changes_required'].includes(critiqueArtifact.status)) throw new Error('invalid critique status: ' + critiqueArtifact.status);
   const openQuestions = questionItems.some((item) => item.status !== 'answered');
