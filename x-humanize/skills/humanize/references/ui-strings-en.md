@@ -114,7 +114,7 @@ unknown.
 
 ## Glossary
 
-Read `.xm/ui-glossary.json` first; an entry's `en` value overrides the defaults.
+Read `.xm/ui-glossary.json` first; an entry's `en` value overrides the defaults. To draft the file, run `ui glossary` (`ui-glossary.md`).
 Pick one word per concept and keep it across screens. This table is only a
 start: build the term inventory from the input, and record a name chosen there
 as `G-P`.

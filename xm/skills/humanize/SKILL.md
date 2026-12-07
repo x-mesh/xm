@@ -91,7 +91,7 @@ the mode: global options may appear before or after it.
 | `rewrite` (default) | Detect + rewrite + final anti-AI audit pass |
 | `light` | Minimal edit — remove obvious AI tells while preserving most wording |
 | `strong` | Heavier edit — rebuild sentence flow while preserving every factual claim |
-| `ui` | UI-string mode (Korean or English) — check meaning against behavior, then fix form in labels, descriptions, options, buttons, menus, and CLI help and status lines. Separate pipeline: a JSON contract for string arrays, a report for files or a screen. See `## UI String Mode`. |
+| `ui` | UI-string mode (Korean or English) — check meaning against behavior, then fix form in labels, descriptions, options, buttons, menus, and CLI help and status lines. Separate pipeline: a JSON contract for string arrays, a report for files or a screen. See `## UI String Mode`. `ui glossary` drafts the project glossary instead; see `references/ui-glossary.md`. |
 | `voice <file>` | Voice calibration — use `<file>` as style sample, then process the rest |
 | `--lang en` / `--lang ko` | Force language (auto-detected otherwise); accepted anywhere before the target |
 
@@ -102,11 +102,11 @@ If the user passed no arguments, ask the user to paste text or specify a file.
 Parse left to right using these rules:
 
 1. Consume at most one mode: `audit`, `rewrite`, `light`, `strong`, `ui`, or `voice`.
-   `ui audit` is the one legal two-token combination and means detect-only: the
+   `ui audit` and `ui glossary` are the only legal two-token combinations. `ui audit` means detect-only: the
    output keeps the shape its input calls for (JSON array, or the report for files
    or a screen), with `after` equal to `before` on every item. `ui` takes neither an
    intensity nor `voice`; when either appears beside it, ask which one was meant
-   instead of dropping one.
+   instead of dropping one. `ui glossary` drafts `.xm/ui-glossary.json` and judges no string; follow `references/ui-glossary.md`.
    If no mode token is present, read the input shape before defaulting: an array of
    short strings keyed by dotted identifiers (`settings.*.label`) enters `ui` (see
    `## UI String Mode`), so does a request that names a screen, a feature, or UI
@@ -258,7 +258,7 @@ Meaning preservation is **not** suspended. It is the only guardrail left, so hol
 ### Steps
 
 1. **Normalize input** — build the JSON array defined in `references/ui-strings-ko.md`. If the input is a source file (`Localizable.strings`, `ko.json`, `en.json`, `messages.ts`, or CLI help and message definitions) or a screen in a codebase, extract every user-visible string into that array with its `loc` and what its control does (`context`), following `## Input from a codebase` in `ui-meaning.md`. Do not pick suspects out of a context-free list of strings. Never write to a file unless the user explicitly asks; when they do, follow `## Applying to files` in `ui-meaning.md`.
-2. **Load the glossary and build the term inventory** — read `.xm/ui-glossary.json` if present; it overrides the default glossary. Then list, across the whole input, every concept that appears under two or more names, and settle one name per concept (`## Term inventory` in `ui-meaning.md`). Set `flag: true` on project-specific implementation terms you cannot confidently replace. Under `"$audience": "expert"`, keep the field's own terms and fix word-by-word renderings of them (S1-11, `## Field terms` in `ui-meaning.md`).
+2. **Load the glossary and build the term inventory** — read `.xm/ui-glossary.json` if present; it overrides the default glossary. Then list, across the whole input, every concept that appears under two or more names, and settle one name per concept (`## Term inventory` in `ui-meaning.md`). Set `flag: true` on project-specific implementation terms you cannot confidently replace. Under `"$audience": "expert"`, keep the field's own terms and fix word-by-word renderings of them (S1-11, `## Field terms` in `ui-meaning.md`). When no glossary exists and the input is a codebase, say once in the report that `ui glossary` can draft one.
 3. **Group by screen** — items sharing a `key` prefix minus the last segment, or a `group` value, form one group. Judge label/description overlap and mixed endings inside a group, never globally. Terminology is the exception: Step 2 judges it across the whole input.
 4. **Check meaning** — run the `ui-meaning.md` procedure before any form rule. Without behavior evidence, a suspected mismatch is `flag: true`, never a rewrite.
 5. **Apply rules** — S1/E1 on every hit, S2/E2 only when the pattern repeats within a group. After a form rule changes a string, re-check M-5: no rule licenses dropping a label's object, joining unrelated facts, or adding advice.
@@ -495,6 +495,6 @@ Before returning output, internally confirm:
 - `references/patterns-ko.md` — Korean AI-slop pattern catalog (KO-1 ~ KO-40)
 - `references/genre-rules.md` — Per-genre allowance matrix (column/report/blog/formal/marketing/README) and threshold adjustments
 - `references/voice-calibration.md` — How to analyze a writing sample and match it
-- `references/ui-meaning.md` — `ui` meaning pass for both languages (target language, `context` evidence, codebase input, term inventory, M rules, report and apply steps, suspended prose rules)
+- `references/ui-meaning.md` — `ui` meaning pass for both languages (target language, `context` evidence, codebase input, term inventory, M rules, report and apply steps, suspended prose rules); `references/ui-glossary.md` drafts `.xm/ui-glossary.json` for `ui glossary`
 - `references/ui-strings-ko.md` — Korean UI-string rules for `ui` mode (S1/S2/O patterns, per-`type` form table, glossary, JSON contract)
 - `references/ui-strings-en.md` — English UI-string rules for `ui` mode (E1/E2 patterns, per-`type` form table, glossary)
