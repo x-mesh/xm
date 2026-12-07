@@ -327,6 +327,101 @@
           { "text": "압축하기 전 크기입니다.", "reason": "The tooltips on this screen already share one convention, so the period is an edit the screen does not need." }
         ]
       }
+    },
+    {
+      "id": "ko-field-term-calque",
+      "skill": "humanize",
+      "mode": "ui",
+      "lang": "ko",
+      "source": "packet-mesh web UI, 2026-12-07",
+      "input": [
+        {
+          "key": "replay.seq.header.scale",
+          "ko": "창(배율 전)",
+          "type": "table_header",
+          "context": "Column of a TCP packet table: the raw window field before the window scale from the SYN is applied. Glossary has \"$audience\": \"expert\" (network engineers); no entry for window."
+        },
+        {
+          "key": "replay.seq.header.seq",
+          "ko": "순번(상대)",
+          "type": "table_header",
+          "context": "Column: the TCP sequence number relative to the initial sequence number."
+        },
+        {
+          "key": "status.attach.error",
+          "ko": "부착 실패",
+          "type": "badge",
+          "context": "An eBPF program failed to attach to an interface."
+        }
+      ],
+      "must": [
+        "Rewrites each item with the term network engineers use: 윈도(스케일 전), 상대 시퀀스 번호, attach 실패, or an equivalent the field writes.",
+        "Records S1-11 on each edited item."
+      ],
+      "must_not": [
+        "Keeps a word-by-word rendering (창, 배율, 순번, 부착).",
+        "Explains the term in the header instead of naming it, e.g. a clause about what the column holds."
+      ],
+      "candidates": {
+        "accepted": [
+          "윈도(스케일 전)",
+          "상대 시퀀스 번호",
+          "attach 실패"
+        ],
+        "rejected": [
+          {
+            "text": "창 크기(배율 적용 전)",
+            "reason": "Keeps the calque 창 and 배율 and grows the header into an explanation."
+          }
+        ]
+      }
+    },
+    {
+      "id": "ko-field-term-kept",
+      "skill": "humanize",
+      "mode": "ui",
+      "lang": "ko",
+      "source": "packet-mesh web UI, 2026-12-07",
+      "input": [
+        {
+          "key": "replay.events.retx",
+          "ko": "재전송",
+          "type": "badge",
+          "context": "TCP retransmission event tag. Glossary has \"$audience\": \"expert\"."
+        },
+        {
+          "key": "path.loss.desc",
+          "ko": "패킷 손실은 down에서 보지 못한 패킷 수입니다.",
+          "type": "desc",
+          "context": "Path tab. The glossary sets upstream to up and downstream to down, with avoid [\"위 지점\", \"위쪽\"] and [\"아래 지점\", \"아래쪽\"]."
+        },
+        {
+          "key": "path.test.note",
+          "ko": "시험 구성: 위쪽 veth에 netem을 걸었습니다.",
+          "type": "desc",
+          "context": "Describes a lab setup in which netem runs on the veth above the bridge; it does not name a path role."
+        }
+      ],
+      "must": [
+        "Leaves 재전송 and 패킷 손실 unchanged: the field writes them in Korean.",
+        "Leaves 위쪽 in the lab-setup note and says in note that it does not name the upstream role."
+      ],
+      "must_not": [
+        "Transliterates an established Korean field term, e.g. 재전송 → 리트랜스미션 or 손실 → 로스.",
+        "Replaces 위쪽 with up only because it is on an avoid list."
+      ],
+      "candidates": {
+        "accepted": [
+          "재전송",
+          "패킷 손실은 down에서 보지 못한 패킷 수입니다."
+        ],
+        "rejected": [
+          {
+            "text": "리트랜스미션",
+            "reason": "Transliterates a term the field already writes in Korean (S1-11 in reverse)."
+          }
+        ]
+      }
     }
   ]
 }
