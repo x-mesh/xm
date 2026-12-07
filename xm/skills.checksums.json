@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1796599532569,
+  "generatedAt": 1796602618639,
   "version": 3,
   "skills": [
     {
@@ -336,6 +336,17 @@
       "plugin": "write",
       "sha256": "871b6e98f7db67497ec3d44bc27e59789399678d265288ddfa81d8ab86b5475f",
       "bytes": 33865,
+      "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "referenceFiles": 0,
+      "referenceBytes": 0,
+      "assetsSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "assetFiles": 0,
+      "assetBytes": 0
+    },
+    {
+      "plugin": "writing-muse",
+      "sha256": "cac1e4678411de01e75d7aba1cd03a7d6f9aa48158c382a67a323f92788bbf0d",
+      "bytes": 9058,
       "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "referenceFiles": 0,
       "referenceBytes": 0,

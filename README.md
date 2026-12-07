@@ -446,7 +446,7 @@ This is a *capability*, available today; proving it produces measurably better o
 | [x-remote](#x-remote) | Drive a remote host session from Discord | `xm remote start` |
 | xm | Bundle + config + pipeline | `/xm pipeline release` |
 
-**Bundled in `xm` core (not separate marketplace plugins):** `/xm:ship` release automation · `/xm:write` PR, issue, and release documents · `x-sync` multi-machine sync server · `/xm:toss` + `/xm:inbox` cross-project bug handoff · `/xm:relay` local Claude and Codex session messages plus AGY session messages — see [x-ship](#x-ship), [xm:write](#xmwrite), [x-sync](#x-sync) and [toss / inbox](#cross-project-handoff--toss--inbox) below.
+**Bundled in `xm` core (not separate marketplace plugins):** `/xm:ship` release automation · `/xm:write` PR, issue, and release documents · `/xm:writing-muse` editor for your own writing · `x-sync` multi-machine sync server · `/xm:toss` + `/xm:inbox` cross-project bug handoff · `/xm:relay` local Claude and Codex session messages plus AGY session messages — see [x-ship](#x-ship), [xm:write](#xmwrite), [xm:writing-muse](#xmwriting-muse), [x-sync](#x-sync) and [toss / inbox](#cross-project-handoff--toss--inbox) below.
 `/xm:mutate` is bundled the same way — it drives the `xm mutate` command that ships with core. Codex exposes it as `$xm:mutate`, with `$xm-mutate` kept as a flat alias. See [Mutation testing](#mutation-testing--xmmutate).
 `/xm:batch` is bundled the same way. It drives the `xm batch` command of x-build. See [Parallel topic PRs](#parallel-topic-prs--xmbatch).
 
@@ -1299,6 +1299,20 @@ For `pr` and `issue`, the skill shows the final text and asks one time. If you t
 The skill uses the GitHub PR or issue template of the repository. If the repository has no template, it uses the default template of the organization or account. If neither exists, it uses the x-kit formats.
 
 The document language follows the repository, not the chat language. If you name a language, the skill uses that language. The verification section lists only commands that ran in the session and the CI checks of the PR.
+
+### xm:writing-muse
+
+`/xm:writing-muse` helps you write a piece in your own words. The model asks questions, proposes structures, and reads your draft as a first reader. It does not write the body. Use it for design documents, proposals, and posts that carry your own argument. Use `/xm:write` when the model must write the text.
+
+```bash
+/xm:writing-muse                 # Start: say what you want to write
+/xm:writing-muse shape           # Propose 3-4 structures after you write your outline
+/xm:writing-muse read draft.md   # A fresh agent reads the draft as a first reader
+/xm:writing-muse trim draft.md   # Mark hedges, empty intensifiers, and announcing sentences
+/xm:writing-muse vary "<passage>" # Five variations of one passage you choose
+```
+
+The first reader is a new agent. Its prompt holds only the draft and a short reader description. The skill then shows the claim that the reader understood next to the claim that you meant. The skill reads your draft file and never changes it. If you ask it to write the piece, the skill stops. The method comes from [The Slop Machine Is a Great Editor](https://felixrieseberg.com/the-slop-machine-is-a-great-editor).
 
 ---
 
