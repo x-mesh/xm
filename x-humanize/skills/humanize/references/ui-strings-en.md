@@ -114,8 +114,8 @@ unknown.
 
 ## Glossary
 
-Read `.xm/ui-glossary.json` first; an entry's `en` value overrides the defaults. To draft the file, run `ui glossary` (`ui-glossary.md`).
-An entry whose `note` starts with `unconfirmed` (or `미확정`) is a draft value. When the copy already uses another settled name for that concept, keep that name and record the conflict in `note`.
+Read `.xm/ui-glossary.json` first; a confirmed entry's `en` value overrides the defaults. To draft the file, run `ui glossary` (`ui-glossary.md`).
+An entry whose `note` starts with `unconfirmed` (or `미확정`) is a draft value. It does not override the defaults. When the copy already uses another settled name for that concept, or a field reference cited in `note` gives one, keep that name and record the conflict in `note`. Its `avoid` list still applies.
 Pick one word per concept and keep it across screens. This table is only a
 start: build the term inventory from the input, and record a name chosen there
 as `G-P`.

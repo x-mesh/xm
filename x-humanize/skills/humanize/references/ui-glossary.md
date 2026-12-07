@@ -10,8 +10,8 @@ steps and adds only what a draft needs.
 ## Why a draft step
 
 `ui` mode reads the glossary first, before the app's own names and before any
-field reference (`## Field terms` in `ui-meaning.md`). An entry is therefore
-the strongest evidence a later run sees. A wrong entry does more harm than a
+field reference (`## Field terms` in `ui-meaning.md`). A confirmed entry is
+therefore the strongest evidence a later run sees. A wrong entry does more harm than a
 missing one: it turns a word-by-word rendering into the approved name, and S1-11
 stops catching it. Every rule below protects that order.
 
@@ -47,10 +47,11 @@ stops catching it. Every rule below protects that order.
 6. **Mark what the user has not confirmed.** Every entry starts with
    `"note": "미확정"` (`"unconfirmed"` for an English glossary) and lists the
    candidate names in the note. Remove the mark only for entries the user
-   confirms while reviewing the draft. `ui` mode treats an unconfirmed entry
-   (`미확정` or `unconfirmed`) as weaker than a name already settled elsewhere
-   in the copy: see the glossary section of `ui-strings-ko.md` and
-   `ui-strings-en.md`.
+   confirms while reviewing the draft. `ui` mode uses an unconfirmed entry
+   (`미확정` or `unconfirmed`) only as a candidate: it does not override the
+   default glossary, and a name settled in the copy or a cited field reference
+   wins over it. Its `avoid` list still applies. See `## Field terms` in
+   `ui-meaning.md` and the glossary section of the language file.
 7. **`avoid` holds observed variants only.** List the word-by-word renderings
    and retired names you found for that concept in this codebase. Do not add
    words that could appear.

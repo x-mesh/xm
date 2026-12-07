@@ -102,10 +102,11 @@ describe('humanize skill execution contract', () => {
     expect(glossary).toContain('Every entry starts with\n   `"note": "미확정"`');
     expect(glossary).toContain('Do not set `"$audience"` yourself.');
     expect(glossary).toContain('When the file exists, never overwrite it.');
-    expect(glossary).not.toContain('An unconfirmed entry outranks every other source');
-    const enRef = readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-strings-en.md'), 'utf8');
+    expect(glossary).not.toContain('An unconfirmed entry outranks every other source');    const enRef = readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-strings-en.md'), 'utf8');
     expect(enRef).toContain('An entry whose `note` starts with `unconfirmed` (or `미확정`) is a draft value.');
     expect(readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-strings-ko.md'), 'utf8')).toContain('`미확정`(영어 용어집은 `unconfirmed`)이 붙은 항목은 초안 값이다.');
+    expect(readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-meaning.md'), 'utf8')).toContain('unconfirmed entry (`미확정`, `unconfirmed`) is not (a): it is a candidate after (c)');
+    expect(enRef).toContain('It does not override the defaults.');
     expect(glossary).toContain('only after the user approves the draft');
     const rows = glossary.split('## Common Rationalizations')[1].split('\n').filter((l) => l.startsWith('| "'));
     expect(rows.length).toBeGreaterThanOrEqual(5);
