@@ -83,8 +83,8 @@ one thing by two names, and no per-string rule can see that.
    (`G-P`). So is one name used for two things; when the two are a control and the
    state it produces, that is M-6.
 3. **Choose one name per concept**, in this order:
-   - for an `expert` audience, the term practitioners of the reader's field use
-     for it (`## Field terms`);
+   - for an `expert` audience, the name `## Field terms` picks: the glossary,
+     then the name the app already uses elsewhere, then a cited field reference;
    - the name that tells a first-time reader what the thing is;
    - an established product or vendor name, where the string means that product;
    - the name the screen's main heading or navigation already uses.
@@ -115,17 +115,29 @@ no document they read and no word they say. That rendering is S1-11.
    Absent means `general`. Under `expert`, S1-3, E1-3, and G-6 do not apply to the
    field's own vocabulary (`host`, `socket`, `peer`, `attach`). They still apply
    to names only the project uses: codenames, incident aliases, internal enums.
-2. **Evidence, in this order.** (a) The glossary. (b) The English original or the
-   code identifier (`up`, `window_scale`), together with how the field's Korean
-   references write it: vendor documentation, RFC translations, textbooks. Do not
-   cite the project's own Korean docs as evidence; the same process that wrote
-   the string often wrote them. (c) No evidence: set `flag: true`, keep `after`
+2. **Detect, then choose.** A string is S1-11 when it renders the English
+   original or the code identifier (`up`, `window_scale`) word by word. Finding
+   that is one decision; choosing the replacement is another. Do not cite the
+   project's own Korean docs as evidence for either: the same process that wrote
+   the string often wrote them.
+3. **Replacement, in this order.** (a) The glossary. (b) The name the app already
+   shows for the same concept outside the input: the same code value on another
+   screen or in another source file (`dir` `in`/`out` is `수신`/`송신` on the
+   other tabs, so `들어옴`/`나감` becomes `수신`/`송신`, recorded as S1-11 and
+   G-P). An app name that is itself a word-by-word rendering is not a candidate.
+   (c) A field reference cited in `note`: vendor documentation, an RFC
+   translation, a textbook. (d) None of these: set `flag: true`, keep `after`
    equal to `before`, and ask in `note` which term the team uses.
-3. **Not "transliterate everything".** When the field already writes a Korean
+4. **Leave app terms to the team.** A name the app uses for one concept on two or
+   more screens or files is an app term. S1-11 replaces it only with (a) or (c).
+   General knowledge (`the field usually says 샘플링`) is not (c): flag the
+   string and ask instead of rewriting `표본` on one screen and leaving it on the
+   rest.
+5. **Not "transliterate everything".** When the field already writes a Korean
    term, keep it: `패킷`, `손실`, `지연`, `재전송`, `혼잡 제어`, `라우팅 테이블`.
    `재전송` → `리트랜스미션` is the same defect in reverse. The test is what the
    field writes, not which script looks more technical.
-4. **`avoid` is a watch list.** A glossary entry may list words to avoid for its
+6. **`avoid` is a watch list.** A glossary entry may list words to avoid for its
    concept. A hit means: check whether this string names that concept. The same
    word can name something else (`위쪽 veth` describing a test setup is not the
    path role `upstream`); leave it and say so in `note`.
