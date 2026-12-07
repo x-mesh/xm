@@ -447,7 +447,7 @@ finding 생명주기·판정·수렴 정책은 계속 x-review가 소유합니�
 | [x-remote](#x-remote) | 원격 호스트 세션을 Discord에서 조종 | `xm remote start` |
 | xm | 번들 + 설정 + 파이프라인 | `/xm pipeline release` |
 
-**`xm` 코어에 번들됨 (별도 marketplace 플러그인 아님):** `/xm:ship` 릴리스 자동화 · `/xm:write` PR·issue·릴리스 문서 작성 · `x-sync` 멀티 머신 동기화 서버 · `/xm:toss` + `/xm:inbox` 프로젝트 간 버그 핸드오프 · `/xm:relay` 로컬 Claude·Codex 세션 메시지와 AGY 세션 메시지 — 아래 [x-ship](#x-ship), [xm:write](#xmwrite), [x-sync](#x-sync), [toss / inbox](#프로젝트-간-핸드오프--toss--inbox) 참고.
+**`xm` 코어에 번들됨 (별도 marketplace 플러그인 아님):** `/xm:ship` 릴리스 자동화 · `/xm:write` PR·issue·릴리스 문서 작성 · `/xm:writing-muse` 직접 쓰는 글의 편집자 · `x-sync` 멀티 머신 동기화 서버 · `/xm:toss` + `/xm:inbox` 프로젝트 간 버그 핸드오프 · `/xm:relay` 로컬 Claude·Codex 세션 메시지와 AGY 세션 메시지 — 아래 [x-ship](#x-ship), [xm:write](#xmwrite), [xm:writing-muse](#xmwriting-muse), [x-sync](#x-sync), [toss / inbox](#프로젝트-간-핸드오프--toss--inbox) 참고.
 `/xm:mutate`도 같은 방식으로 번들됩니다 — 코어에 함께 들어 있는 `xm mutate` 명령을 실행하기 때문입니다. Codex에서는 `$xm:mutate`로 노출되고, 평면 별칭 `$xm-mutate`도 그대로 씁니다. [뮤테이션 테스팅](#뮤테이션-테스팅--xmmutate) 참고.
 `/xm:batch`도 같은 방식으로 번들됩니다. x-build의 `xm batch` 명령을 실행합니다. [topic별 병렬 PR](#topic별-병렬-pr--xmbatch) 참고.
 
@@ -1296,6 +1296,21 @@ Claude Code 안에서도 사용 가능: `/xm:sync push`, `/xm:sync pull`, `/xm:s
 저장소에 GitHub PR·issue 템플릿이 있으면 그 템플릿을 쓰고, 없으면 조직이나 계정의 기본 템플릿을 씁니다. 둘 다 없을 때만 x-kit 기본 형식을 씁니다.
 
 문서 언어는 채팅 언어가 아니라 저장소의 언어를 따릅니다. 언어를 직접 지정하면 그 언어로 씁니다. 검증 항목에는 이번 세션에서 실행한 명령과 PR의 CI 체크 결과만 적습니다.
+
+
+### xm:writing-muse
+
+`/xm:writing-muse`는 직접 쓰는 글을 돕는 편집자입니다. 모델은 질문하고, 구조 안을 제안하고, 초안을 처음 읽는 독자로서 읽습니다. 본문은 쓰지 않습니다. 설계 문서, 제안서, 블로그처럼 자기 주장을 담은 글에 쓰고, 모델이 글을 써야 할 때는 `/xm:write`를 씁니다.
+
+```bash
+/xm:writing-muse                 # 시작: 무엇을 쓰고 싶은지 말하기
+/xm:writing-muse shape           # 직접 쓴 개요를 보고 구조 안 3~4개 제안
+/xm:writing-muse read draft.md   # 새 에이전트가 첫 독자로 초안 읽기
+/xm:writing-muse trim draft.md   # 얼버무림, 빈 강조어, 예고만 하는 문장 표시
+/xm:writing-muse vary "<구절>"    # 고른 구절 하나의 대안 5개
+```
+
+첫 독자는 새 에이전트이고, 프롬프트에는 초안과 독자 설명만 넣습니다. 그 독자가 이해한 주장을 글쓴이가 의도한 주장과 나란히 보여 줍니다. 초안 파일은 읽기만 하고 고치지 않으며, 글을 대신 써 달라고 해도 쓰지 않습니다. `/xm:writing-muse` 없이 요청하라고 안내하거나, 직접 쓰도록 독자가 누구인지 묻습니다. 방법은 [The Slop Machine Is a Great Editor](https://felixrieseberg.com/the-slop-machine-is-a-great-editor)를 따랐습니다.
 
 ---
 

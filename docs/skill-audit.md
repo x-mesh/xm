@@ -45,6 +45,7 @@ hand-maintained count went 181 lines stale (x-build was recorded as 411 while it
 | 194 | `x-panel/skills/panel/SKILL.md` | ✅ OK |
 | 190 | `xm/skills/inbox/SKILL.md` | ✅ OK |
 | 152 | `xm/skills/toss/SKILL.md` | ✅ OK |
+| 147 | `xm/skills/writing-muse/SKILL.md` | ✅ OK |
 | 138 | `x-wt/skills/wt/SKILL.md` | ✅ OK |
 | 136 | `x-dashboard/skills/dashboard/SKILL.md` | ✅ OK |
 | 122 | `xm/skills/later/SKILL.md` | ✅ OK |
