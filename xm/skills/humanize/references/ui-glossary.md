@@ -47,8 +47,10 @@ stops catching it. Every rule below protects that order.
 6. **Mark what the user has not confirmed.** Every entry starts with
    `"note": "미확정"` (`"unconfirmed"` for an English glossary) and lists the
    candidate names in the note. Remove the mark only for entries the user
-   confirms while reviewing the draft. `ui` mode already treats a `미확정`
-   entry as weaker than a settled name elsewhere in the copy.
+   confirms while reviewing the draft. `ui` mode treats an unconfirmed entry
+   (`미확정` or `unconfirmed`) as weaker than a name already settled elsewhere
+   in the copy: see the glossary section of `ui-strings-ko.md` and
+   `ui-strings-en.md`.
 7. **`avoid` holds observed variants only.** List the word-by-word renderings
    and retired names you found for that concept in this codebase. Do not add
    words that could appear.
@@ -93,7 +95,7 @@ Show the draft before writing anything:
 |--------|---------|
 | "The app already uses this name everywhere, so it goes in as the value." | Consistency is not correctness. `위 지점` was consistent and still a calque. Run S1-11 first; a calque goes to `avoid`. |
 | "The docs folder uses this word, so the team chose it." | Docs written by the same generator repeat its calques. Only a decision that names the choice, or the user, settles a value. |
-| "The draft is obviously right, so I can drop `미확정`." | An unconfirmed entry outranks every other source in later runs. Only the user's confirmation removes the mark. |
+| "The draft is obviously right, so I can drop `미확정`." | Dropping the mark makes the entry outrank every other source in later runs. Only the user's confirmation removes it. |
 | "This is a network tool, so the audience is expert." | The audience changes which rules apply to every string. Show the evidence and ask. |
 | "More entries make the glossary more useful." | Every entry is evidence later runs trust without checking. Add only concepts with a conflict, a field meaning, or use on two screens. |
 | "The file exists but is outdated, so I rewrite it." | Existing entries record decisions. Show additions and conflicts and wait for approval. |

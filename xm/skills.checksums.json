@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1796685869274,
+  "generatedAt": 1796686902420,
   "version": 3,
   "skills": [
     {
@@ -94,9 +94,9 @@
       "plugin": "humanize",
       "sha256": "8bceecf1b4bfdbcc741f4a7954171600a494b23b4480b49f45fa1a5bc9d3f4bf",
       "bytes": 37363,
-      "referencesSha256": "8fedeb05903180ab709f17589171309f249f37acd1aa3ace3fafcf5f49fc66c2",
+      "referencesSha256": "555545f36f0d85802a52a37e1a9f06e0183d34e90327ddc7922e14f3d554a4c9",
       "referenceFiles": 8,
-      "referenceBytes": 98641,
+      "referenceBytes": 99134,
       "assetsSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "assetFiles": 0,
       "assetBytes": 0
