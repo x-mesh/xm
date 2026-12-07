@@ -83,6 +83,8 @@ one thing by two names, and no per-string rule can see that.
    (`G-P`). So is one name used for two things; when the two are a control and the
    state it produces, that is M-6.
 3. **Choose one name per concept**, in this order:
+   - for an `expert` audience, the term practitioners of the reader's field use
+     for it (`## Field terms`);
    - the name that tells a first-time reader what the thing is;
    - an established product or vendor name, where the string means that product;
    - the name the screen's main heading or navigation already uses.
@@ -100,6 +102,33 @@ one thing by two names, and no per-string rule can see that.
 
 The project glossary (`.xm/ui-glossary.json`) seeds this inventory and wins a
 conflict. It does not replace the inventory: most project terms are not in it.
+
+## Field terms
+
+A tool for engineers fails differently from a consumer app. Its readers search,
+read RFCs and vendor docs, and talk in the vocabulary of their field. A Korean
+word that renders a field term word by word (`window scale` → `창 배율`,
+`sequence number` → `순번`, `attach` → `부착`, `upstream` → `위 지점`) matches
+no document they read and no word they say. That rendering is S1-11.
+
+1. **Audience.** The glossary key `"$audience"` is `"expert"` or `"general"`.
+   Absent means `general`. Under `expert`, S1-3, E1-3, and G-6 do not apply to the
+   field's own vocabulary (`host`, `socket`, `peer`, `attach`). They still apply
+   to names only the project uses: codenames, incident aliases, internal enums.
+2. **Evidence, in this order.** (a) The glossary. (b) The English original or the
+   code identifier (`up`, `window_scale`), together with how the field's Korean
+   references write it: vendor documentation, RFC translations, textbooks. Do not
+   cite the project's own Korean docs as evidence; the same process that wrote
+   the string often wrote them. (c) No evidence: set `flag: true`, keep `after`
+   equal to `before`, and ask in `note` which term the team uses.
+3. **Not "transliterate everything".** When the field already writes a Korean
+   term, keep it: `패킷`, `손실`, `지연`, `재전송`, `혼잡 제어`, `라우팅 테이블`.
+   `재전송` → `리트랜스미션` is the same defect in reverse. The test is what the
+   field writes, not which script looks more technical.
+4. **`avoid` is a watch list.** A glossary entry may list words to avoid for its
+   concept. A hit means: check whether this string names that concept. The same
+   word can name something else (`위쪽 veth` describing a test setup is not the
+   path role `upstream`); leave it and say so in `note`.
 
 ## M rules — meaning
 
@@ -132,7 +161,8 @@ Record M codes in `rules` alongside S or E codes.
 
 ## Constraints
 
-- Do not replace a word because it appears on a watch list. A watched word is a
+- Do not replace a word because it appears on a watch list, the glossary's
+  `avoid` lists included. A watched word is a
   reason to check the record, not an edit.
 - Do not restore a word the evidence shows to be false. Re-adding `비교` to the
   run-mode option reintroduces M-2.
@@ -223,6 +253,8 @@ Only when the user asks.
 - [ ] No word was removed without evidence that its promise is false, and no
   false promise was restored.
 - [ ] No label grew into a clause, and no label joins two concepts with `및` or `and/or`.
+- [ ] (`expert` audience) No field term was rendered word by word, and no
+  established Korean field term was transliterated (`## Field terms`).
 - [ ] The term inventory ran over the whole input. Every concept with two or more
   names was settled or flagged, and no retired name remains in the input,
   inflected forms included.

@@ -1,6 +1,6 @@
 # Genre-Aware Allowance Rules
 
-A bigger pattern catalog (KO-1~KO-40, EN-1~EN-22) raises false-positive risk. Some patterns that read as AI tells in one genre are natural in another — `~할 때입니다` closing is AI-flavored in a README but conventional in a 격려사 (encouragement speech). This file defines per-genre exceptions so the rewrite does not strip features the genre actually uses.
+A bigger pattern catalog (KO-1~KO-41, EN-1~EN-22) raises false-positive risk. Some patterns that read as AI tells in one genre are natural in another — `~할 때입니다` closing is AI-flavored in a README but conventional in a 격려사 (encouragement speech). This file defines per-genre exceptions so the rewrite does not strip features the genre actually uses.
 
 ## When to consult
 
