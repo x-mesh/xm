@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/x-mesh/xm/releases"><img src="https://img.shields.io/badge/version-2.55.0-blue" alt="Version" /></a>
+  <a href="https://github.com/x-mesh/xm/releases"><img src="https://img.shields.io/badge/version-2.55.1-blue" alt="Version" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT" /></a>
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D18-brightgreen" alt="Node.js" /></a>
   <a href="#플러그인"><img src="https://img.shields.io/badge/plugins-18-orange" alt="Plugins" /></a>
@@ -440,7 +440,7 @@ finding 생명주기·판정·수렴 정책은 계속 x-review가 소유합니�
 | [x-trace](#x-trace) | 실행 추적 & 비용 | `xm trace list` |
 | [x-memory](#x-memory) | 세션 간 메모리 | `/xm:memory inject` |
 | [x-dashboard](#x-dashboard) | .xm 상태 웹 대시보드 | `/xm:dashboard start` |
-| [x-humanize](#x-humanize) | AI 글쓰기 패턴 제거 (v0.8.2, 안정화 전) | `/xm:humanize audit text` |
+| [x-humanize](#x-humanize) | AI 글쓰기 패턴 제거 (v0.9.0, 안정화 전) | `/xm:humanize audit text` |
 | [x-recall](#x-recall) | 세션 간 산출물 인덱스 | `xm recall list` |
 | [x-panel](#x-panel) | 크로스 모델 적대 리뷰 | `xm panel` |
 | [x-wt](#x-wt) | 세션 worktree — 격리, PR, 정리 | `/xm:wt` |
@@ -1331,12 +1331,13 @@ AI 글쓰기 패턴을 감지해 자연스러운 한국어/영어 문체로 재�
 
 | 기능 | 설명 |
 |------|------|
-| **패턴 카탈로그** | 한국어 KO-1 ~ KO-40 + 영어 EN-1 ~ EN-22, 심각도(High/Medium/Low) 표기. 한국어는 번역투, 기계적 병렬, hedging 버릇, 격식체 과잉, 이모지 불릿 등을 커버. |
+| **패턴 카탈로그** | 한국어 KO-1 ~ KO-41 + 영어 EN-1 ~ EN-22, 심각도(High/Medium/Low) 표기. 한국어는 번역투, 기계적 병렬, hedging 버릇, 격식체 과잉, 이모지 불릿 등을 커버. |
 | **장르 인식 필터** | 6개 장르(column / report / blog / formal / marketing / README) — 해당 장르가 정당하게 사용하는 패턴은 자동 드롭 (예: 공적 문서의 격식체, README의 `1) 2) 3)` 인덱싱, 에세이의 em-dash). 임계값 조정(KO-26 권고형 결말 5→8 in formal, KO-39 따옴표 5→8 in marketing). |
 | **변경률 가드레일** | < 30% 진행 · 30–50% 경고 + fact inventory 재검증 · > 50% 강제 중단(출력 거부). 짧은 입력은 절대 카운트(5 / 10) 임계값 적용. |
 | **Auto-downshift** | KO-26 (권고형 결말) 5회+ + KO-31 (단문 일변도) 5+ 연속 동시 검출 시 사용자가 `medium`/`strong`을 요청해도 강제 `light`로 다운시프트 — 한 단락이 변경률 예산을 폭증시키는 것을 방지. |
 | **Fact inventory** | 고유명사·수치·날짜·인용을 재작성 전에 기록. 누락된 사실은 복원하고, 새 사실은 절대 추가하지 않음. 모호한 주장은 모호하게 유지(임의로 구체화 금지). |
 | **Voice calibration** | Voice 샘플이 있으면 장르 룰을 덮어씀 — 사용자의 문장 길이 분포·어휘 수준·전환 습관에 맞춤. "깔끔하지만 영혼 없는" 출력 회피. |
+| **분야 용어** | 네트워크·데이터베이스 같은 분야의 용어는 그 분야가 쓰는 형태로 둡니다. window scale을 `창 배율`로 낱말 그대로 옮긴 문구는 고칠 대상이고(S1-11, KO-41), 그 분야가 한국어로 쓰는 용어를 음차한 문구도 마찬가지입니다. `.xm/ui-glossary.json`에 `"$audience": "expert"`를 두면 `ui` 모드가 분야 어휘를 그대로 두고, 용어마다 `avoid`로 쓰지 않을 말을 적을 수 있습니다. |
 | **Anti-AI audit pass** | Step 5 필수 — "여전히 AI처럼 들리는 부분이 무엇인가?" 자문 후 1회 재수정. 잔존 em-dash, 사대주의적 도입부, 챗봇 잔재 종결문을 잡음. |
 
 **원칙:** 의미 100% 보존 · span 단위 수술적 수정(처방 없는 finding은 보고 안 함) · 장르 보존(칼럼 ↛ 에세이) · 과윤문 금지(변경률 50% 이상 차단)

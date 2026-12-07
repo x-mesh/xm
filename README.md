@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/x-mesh/xm/releases"><img src="https://img.shields.io/badge/version-2.55.0-blue" alt="Version" /></a>
+  <a href="https://github.com/x-mesh/xm/releases"><img src="https://img.shields.io/badge/version-2.55.1-blue" alt="Version" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT" /></a>
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D18-brightgreen" alt="Node.js" /></a>
   <a href="#plugins"><img src="https://img.shields.io/badge/plugins-18-orange" alt="Plugins" /></a>
@@ -439,7 +439,7 @@ This is a *capability*, available today; proving it produces measurably better o
 | [x-trace](#x-trace) | Execution tracing & cost | `xm trace list` |
 | [x-memory](#x-memory) | Cross-session memory | `/xm:memory inject` |
 | [x-dashboard](#x-dashboard) | Web dashboard for .xm state | `/xm:dashboard start` |
-| [x-humanize](#x-humanize) | Remove AI writing patterns (v0.8.2, pre-stable) | `/xm:humanize audit text` |
+| [x-humanize](#x-humanize) | Remove AI writing patterns (v0.9.0, pre-stable) | `/xm:humanize audit text` |
 | [x-recall](#x-recall) | Cross-session artifact index | `xm recall list` |
 | [x-panel](#x-panel) | Cross-model adversarial review | `xm panel` |
 | [x-wt](#x-wt) | Session worktree — isolate, PR, clean up | `/xm:wt` |
@@ -1333,12 +1333,13 @@ Detect AI-writing patterns and rewrite generated text into natural human prose. 
 
 | Feature | Description |
 |---------|-------------|
-| **Pattern catalog** | Korean (KO-1 ~ KO-40) + English (EN-1 ~ EN-22), each tagged with severity (High/Medium/Low). Korean covers translation-ese, mechanical parallelism, hedging tics, formal-tone overuse, emoji bullets, etc. |
+| **Pattern catalog** | Korean (KO-1 ~ KO-41) + English (EN-1 ~ EN-22), each tagged with severity (High/Medium/Low). Korean covers translation-ese, mechanical parallelism, hedging tics, formal-tone overuse, emoji bullets, etc. |
 | **Genre-aware filter** | Six genres (column / report / blog / formal / marketing / README) drop findings the genre legitimately uses — `격식체` in formal docs, `1) 2) 3)` in technical docs, em-dashes in essays. Threshold knobs (KO-26 권고형 결말 5→8 in formal, KO-39 따옴표 5→8 in marketing). |
 | **Change-rate guardrails** | < 30% proceed · 30–50% warn and re-verify fact inventory · > 50% hard stop, refuse to output. Length-aware: short inputs use absolute change-count thresholds (5 / 10) instead of percentages. |
 | **Auto-downshift** | When KO-26 (권고형 결말) ≥ 5 hits and KO-31 (단문 일변도) 5+ consecutive both fire, force `light` intensity even if the user asked for `medium` or `strong` — prevents the change-rate budget from blowing up on a single paragraph. |
 | **Fact inventory** | Named entities, metrics, dates, citations recorded before rewrite. The rewrite must restore any dropped fact and never fabricate one. Vague claims stay vague rather than become specific. |
 | **Voice calibration** | Voice sample overrides genre rules — match the user's sentence-length distribution, vocabulary level, and transition habits. Avoids "clean but soulless" output. |
+| **Field terms** | Network, database, and other engineering terms keep the form the field writes. A word-by-word translation such as `창 배율` for window scale is an edit (S1-11, KO-41), and so is a transliteration of a term the field writes in Korean. Set `"$audience": "expert"` in `.xm/ui-glossary.json` to keep the field's own vocabulary in `ui` mode, and list `avoid` words per term. |
 | **Anti-AI audit pass** | Required Step 5 — internally asks "what still makes this obviously AI-generated?" and revises once more. Catches leftover em-dashes, sycophantic openers, trailing chatbot disclaimers. |
 
 **Principles:** Meaning preserved 100% · Span-grounded edits only (no fix direction = no finding) · Genre kept (column ↛ essay) · Over-polish refused (>50% change rate)
