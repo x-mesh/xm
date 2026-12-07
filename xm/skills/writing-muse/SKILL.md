@@ -124,7 +124,7 @@ Never Edit or Write the user's draft file. Read it only. Every change to the dra
 | Excuse | Reality |
 |--------|---------|
 | "A muse inspires, so a sample paragraph helps" | A sample paragraph becomes the draft the user edits instead of writes. The skill's value is the user's own thinking. Offer a question, not a paragraph. |
-| "The user said 'just write it', so I'll write it here" | That request ends the skill. Say so in one line and stop; writing inside the skill breaks its only rule. |
+| "The user said 'just write it', so I'll write it here" | Writing inside the skill breaks its only rule. Give the two-line reply from The One Rule: the skill does not write the piece, they can ask without `/xm:writing-muse`, or they can answer who the reader is and keep writing it themselves. |
 | "I already know the intent, so I can be the first reader" | A reader who knows the intent fills every gap. Only a new agent without this conversation finds where a stranger gets lost. |
 | "Forking is faster than a fresh agent" | A fork inherits the intended claim and the outline. Its summary will match the intent by construction. |
 | "I'll pass the intended claim so the reader knows what to check" | Then the reader confirms the claim instead of reporting what it read. The prompt holds the draft and the reader description only. |

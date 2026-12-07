@@ -1310,7 +1310,7 @@ Claude Code 안에서도 사용 가능: `/xm:sync push`, `/xm:sync pull`, `/xm:s
 /xm:writing-muse vary "<구절>"    # 고른 구절 하나의 대안 5개
 ```
 
-첫 독자는 새 에이전트이고, 프롬프트에는 초안과 독자 설명만 넣습니다. 그 독자가 이해한 주장을 글쓴이가 의도한 주장과 나란히 보여 줍니다. 초안 파일은 읽기만 하고 고치지 않으며, 글을 대신 써 달라고 하면 스킬을 끝냅니다. 방법은 [The Slop Machine Is a Great Editor](https://felixrieseberg.com/the-slop-machine-is-a-great-editor)를 따랐습니다.
+첫 독자는 새 에이전트이고, 프롬프트에는 초안과 독자 설명만 넣습니다. 그 독자가 이해한 주장을 글쓴이가 의도한 주장과 나란히 보여 줍니다. 초안 파일은 읽기만 하고 고치지 않으며, 글을 대신 써 달라고 해도 쓰지 않습니다. `/xm:writing-muse` 없이 요청하라고 안내하거나, 직접 쓰도록 독자가 누구인지 묻습니다. 방법은 [The Slop Machine Is a Great Editor](https://felixrieseberg.com/the-slop-machine-is-a-great-editor)를 따랐습니다.
 
 ---
 

@@ -1312,7 +1312,7 @@ The document language follows the repository, not the chat language. If you name
 /xm:writing-muse vary "<passage>" # Five variations of one passage you choose
 ```
 
-The first reader is a new agent. Its prompt holds only the draft and a short reader description. The skill then shows the claim that the reader understood next to the claim that you meant. The skill reads your draft file and never changes it. If you ask it to write the piece, the skill stops. The method comes from [The Slop Machine Is a Great Editor](https://felixrieseberg.com/the-slop-machine-is-a-great-editor).
+The first reader is a new agent. Its prompt holds only the draft and a short reader description. The skill then shows the claim that the reader understood next to the claim that you meant. The skill reads your draft file and never changes it. If you ask it to write the piece, it does not. It tells you to ask without `/xm:writing-muse`, or asks who the reader is so that you can write the piece yourself. The method comes from [The Slop Machine Is a Great Editor](https://felixrieseberg.com/the-slop-machine-is-a-great-editor).
 
 ---
 
