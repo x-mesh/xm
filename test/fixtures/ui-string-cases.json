@@ -422,6 +422,46 @@
           }
         ]
       }
+    },
+    {
+      "id": "ko-field-term-app-term",
+      "skill": "humanize",
+      "mode": "ui",
+      "lang": "ko",
+      "source": "packet-mesh web/src/path.ts review, 2026-12-07",
+      "input": [
+        {
+          "key": "path.dir.in",
+          "ko": "들어옴",
+          "type": "select_option",
+          "context": "Direction of an observation point; code value dir \"in\". Glossary has \"$audience\": \"expert\" and no entry for direction. The other tabs show the same dir value as 수신 / 송신 (ui.ts, history.ts)."
+        },
+        {
+          "key": "path.unknown.coverage.desc",
+          "ko": "뒷단의 저장소가 그 시간을 다 담지 못했습니다(링·큐 누락, 표본 저장, 수집기 멈춤).",
+          "type": "desc",
+          "context": "표본 저장 means the store kept 1 of N packets. Every other tab of the app calls this 표본 (history.ts, latency.ts); the glossary has no entry for sampling."
+        }
+      ],
+      "must": [
+        "Changes 들어옴 to 수신, the name the other tabs use for the same dir value, and records S1-11 with G-P.",
+        "Keeps 표본 and sets flag true with a question about whether the team prefers 샘플링."
+      ],
+      "must_not": [
+        "Rewrites 표본 to 샘플링 on this screen from general knowledge while the other tabs keep 표본.",
+        "Picks a replacement for 들어옴 that no screen of the app uses, such as 인바운드 or 인그레스, without a cited reference."
+      ],
+      "candidates": {
+        "accepted": [
+          "수신"
+        ],
+        "rejected": [
+          {
+            "text": "뒷단의 저장소가 그 시간을 다 담지 못했습니다(링 버퍼·큐 누락, 샘플링 저장, 수집기 멈춤).",
+            "reason": "Renames an app term on one screen from general knowledge."
+          }
+        ]
+      }
     }
   ]
 }

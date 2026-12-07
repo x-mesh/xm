@@ -124,7 +124,7 @@ describe('ui string regression cases', () => {
     expect(ids).toEqual(expect.arrayContaining([
       'ko-term-two-names', 'ko-action-state-name', 'ko-three-sentence-why', 'ko-label-keeps-object',
       'ko-native-verb-button', 'ko-internal-name-flag', 'ko-spacing-coded', 'ko-area-input',
-      'ko-tooltip-period-kept', 'ko-field-term-calque', 'ko-field-term-kept',
+      'ko-tooltip-period-kept', 'ko-field-term-calque', 'ko-field-term-kept', 'ko-field-term-app-term',
     ]));
   });
 
