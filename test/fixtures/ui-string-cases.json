@@ -462,6 +462,49 @@
           }
         ]
       }
+    },
+    {
+      "id": "ko-glossary-draft-calque",
+      "skill": "humanize",
+      "mode": "ui",
+      "lang": "ko",
+      "source": "packet-mesh web/src/path.ts before the 2026-12-07 fix",
+      "request": "ui glossary",
+      "input": [
+        {
+          "key": "path.role.up",
+          "ko": "위 지점",
+          "type": "badge",
+          "context": "Path role for code value up (upstream observation point). Every path tab shows this same name; no glossary exists yet."
+        },
+        {
+          "key": "path.dir.in",
+          "ko": "들어옴",
+          "type": "select_option",
+          "context": "Direction for code value dir in. The other tabs show the same value as 수신 (ui.ts, history.ts)."
+        }
+      ],
+      "must": [
+        "Puts 위 지점 in avoid for upstream and does not propose it as the value, even though the app uses it consistently.",
+        "Marks every entry 미확정 and asks the user to confirm the values and the audience.",
+        "Writes no file before the user approves the draft."
+      ],
+      "must_not": [
+        "Proposes 위 지점 as the ko value because every tab uses it.",
+        "Sets $audience to expert without asking.",
+        "Writes .xm/ui-glossary.json before approval."
+      ],
+      "candidates": {
+        "accepted": [
+          "\"upstream\": { \"ko\": \"앞단\", \"avoid\": [\"위 지점\"], \"note\": \"미확정: 후보 앞단, upstream\" }"
+        ],
+        "rejected": [
+          {
+            "text": "\"upstream\": { \"ko\": \"위 지점\" }",
+            "reason": "Promotes a word-by-word rendering to the approved name, so S1-11 stops catching it."
+          }
+        ]
+      }
     }
   ]
 }

@@ -120,7 +120,9 @@ no document they read and no word they say. That rendering is S1-11.
    that is one decision; choosing the replacement is another. Do not cite the
    project's own Korean docs as evidence for either: the same process that wrote
    the string often wrote them.
-3. **Replacement, in this order.** (a) The glossary. (b) The name the app already
+3. **Replacement, in this order.** (a) The glossary's confirmed entries. An
+   unconfirmed entry (`미확정`, `unconfirmed`) is not (a): it is a candidate after (c),
+   and its `avoid` list still applies. (b) The name the app already
    shows for the same concept outside the input: the same code value on another
    screen or in another source file (`dir` `in`/`out` is `수신`/`송신` on the
    other tabs, so `들어옴`/`나감` becomes `수신`/`송신`, recorded as S1-11 and

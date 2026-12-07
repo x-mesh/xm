@@ -51,7 +51,7 @@ describe('humanize skill execution contract', () => {
   });
 
   test('ui references ship in the bundle unchanged', () => {
-    for (const name of ['ui-meaning.md', 'ui-strings-ko.md', 'ui-strings-en.md']) {
+    for (const name of ['ui-meaning.md', 'ui-strings-ko.md', 'ui-strings-en.md', 'ui-glossary.md']) {
       const ref = join('skills', 'humanize', 'references', name);
       expect(readFileSync(join(REPO, 'xm', ref), 'utf8')).toBe(readFileSync(join(REPO, 'x-humanize', ref), 'utf8'));
     }
@@ -94,6 +94,24 @@ describe('humanize skill execution contract', () => {
     expect(ref('ui-strings-en.md')).toMatch(/\| `tooltip` \|.*Match only the other tooltips on the same screen\. Leave them when they agree/);
   });
 
+  test('ui glossary drafts the glossary without promoting calques', () => {
+    expect(source).toContain('`ui audit` and `ui glossary` are the only legal two-token combinations');
+    expect(source).toContain('`ui glossary` drafts `.xm/ui-glossary.json` and judges no string');
+    const glossary = readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-glossary.md'), 'utf8');
+    expect(glossary).toContain('never becomes the value. Put it\n     in `avoid`');
+    expect(glossary).toContain('Every entry starts with\n   `"note": "미확정"`');
+    expect(glossary).toContain('Do not set `"$audience"` yourself.');
+    expect(glossary).toContain('When the file exists, never overwrite it.');
+    expect(glossary).not.toContain('An unconfirmed entry outranks every other source');    const enRef = readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-strings-en.md'), 'utf8');
+    expect(enRef).toContain('An entry whose `note` starts with `unconfirmed` (or `미확정`) is a draft value.');
+    expect(readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-strings-ko.md'), 'utf8')).toContain('`미확정`(영어 용어집은 `unconfirmed`)이 붙은 항목은 초안 값이다.');
+    expect(readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-meaning.md'), 'utf8')).toContain('unconfirmed entry (`미확정`, `unconfirmed`) is not (a): it is a candidate after (c)');
+    expect(enRef).toContain('It does not override the defaults.');
+    expect(glossary).toContain('only after the user approves the draft');
+    const rows = glossary.split('## Common Rationalizations')[1].split('\n').filter((l) => l.startsWith('| "'));
+    expect(rows.length).toBeGreaterThanOrEqual(5);
+  });
+
   test('skill stays within the 500-line budget', () => {
     expect(source.trimEnd().split('\n').length).toBeLessThanOrEqual(500);
   });
@@ -125,6 +143,7 @@ describe('ui string regression cases', () => {
       'ko-term-two-names', 'ko-action-state-name', 'ko-three-sentence-why', 'ko-label-keeps-object',
       'ko-native-verb-button', 'ko-internal-name-flag', 'ko-spacing-coded', 'ko-area-input',
       'ko-tooltip-period-kept', 'ko-field-term-calque', 'ko-field-term-kept', 'ko-field-term-app-term',
+      'ko-glossary-draft-calque',
     ]));
   });
 
