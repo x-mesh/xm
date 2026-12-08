@@ -25,8 +25,11 @@ stops catching it. Every rule below protects that order.
    - **Extract mechanically.** List every string literal and markup text in the
      scope that holds user-visible text, with `path:line`, using a search over
      the files (for Korean, `rg -n --pcre2 '[가-힣]'` with build output,
-     dependencies, and tests excluded). Drop code comments, log lines, and
-     prompts sent to a model. Count the strings per source.
+     dependencies, and tests excluded). That pattern misses labels written only
+     in Latin letters (`Crit`, a product name), so also list the string
+     literals and markup text in the UI components and message files in scope.
+     Drop code comments, log lines, and prompts sent to a model. Count the
+     strings per source.
    - **Build the term inventory** from that whole list, as `## Term inventory`
      in `ui-meaning.md` describes. Open the code at a string's `loc` only to
      find the code value it is bound to or to tell two concepts apart. A
