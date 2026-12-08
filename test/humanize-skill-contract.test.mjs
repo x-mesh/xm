@@ -102,6 +102,9 @@ describe('humanize skill execution contract', () => {
     expect(glossary).toContain('Every entry starts with\n   `"note": "미확정"`');
     expect(glossary).toContain('Do not set `"$audience"` yourself.');
     expect(glossary).toContain('When the file exists, never overwrite it.');
+    expect(glossary).toContain('A\n     keyword search may confirm a concept\'s names after the list exists; it\n     never replaces the list.');
+    expect(glossary).toContain('That pattern misses labels written only\n     in Latin letters');
+    expect(glossary).toContain('If any source was skipped or only\n   sampled, name it in the summary line and do not call the draft complete.');
     expect(glossary).toContain('does not become\n     the value either. Propose no value, keep the name out of `avoid`');
     expect(glossary).toContain('The majority count\n     is not that evidence.');
     expect(glossary).toContain('is not a variant to avoid: list it among the candidates in\n   `note`.');

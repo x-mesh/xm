@@ -19,10 +19,29 @@ stops catching it. Every rule below protects that order.
 
 1. **Scope.** Take the paths the user named, or the UI sources of the whole
    project when none were named. Name the sources you read.
-2. **Collect.** Extract user-visible strings as `## Input from a codebase` in
-   `ui-meaning.md` describes, and build the term inventory as
-   `## Term inventory` describes. Keep, for every name, where it appears and the
-   code value it is bound to.
+2. **Collect every string, then build the inventory.** The draft needs every
+   name a concept appears under, and a keyword search finds only the concepts
+   you already expected. Collect in two passes:
+   - **Extract mechanically.** List every string literal and markup text in the
+     scope that holds user-visible text, with `path:line`, using a search over
+     the files (for Korean, `rg -n --pcre2 '[가-힣]'` with build output,
+     dependencies, and tests excluded). That pattern misses labels written only
+     in Latin letters (`Crit`, a product name), so also list the string
+     literals and markup text in the UI components and message files in scope.
+     Drop code comments, log lines, and prompts sent to a model. Count the
+     strings per source.
+   - **Build the term inventory** from that whole list, as `## Term inventory`
+     in `ui-meaning.md` describes. Open the code at a string's `loc` only to
+     find the code value it is bound to or to tell two concepts apart. A
+     keyword search may confirm a concept's names after the list exists; it
+     never replaces the list.
+
+   This pass does not judge each string's wording, so it does not need the
+   region-by-region reading that `## Input from a codebase` asks for.
+   When the scope is too large to read in one pass, split it by area (pages,
+   server messages), build an inventory per area, and merge them; a concept
+   that appears in two areas is one concept. If any source was skipped or only
+   sampled, name it in the summary line and do not call the draft complete.
 3. **Pick candidates.** A concept becomes an entry when one of these holds:
    - it appears under two or more names;
    - it is a field term: the English original or a code identifier has a meaning
@@ -80,8 +99,8 @@ for the UI's language: `ko` for Korean, `en` for English.
 
 Show the draft before writing anything:
 
-1. One line: the sources read, the number of strings collected, and that no file
-   was changed.
+1. One line: the sources read, the number of strings collected per source,
+   any source skipped or sampled, and that no file was changed.
 2. A table, one row per entry: key, proposed value, `avoid`, evidence
    (`path:line` locations, decision record, or cited reference), status
    (`미확정` or confirmed).
@@ -112,5 +131,6 @@ Show the draft before writing anything:
 | "This is a network tool, so the audience is expert." | The audience changes which rules apply to every string. Show the evidence and ask. |
 | "It might be a calque, but the app uses it, so I'll propose it and mention the doubt." | The user approves proposed values by default. A doubtful name gets no value and goes to the questions. |
 | "`룰` lost to `규칙`, so it goes in `avoid`." | Only the user retires a name. Until then it is a candidate in `note`, not a defect. |
+| "Searching for the concepts I expect is faster than listing every string." | A search finds only what you guessed. Two names for one concept surface from the full list, not from the names you thought to type. |
 | "More entries make the glossary more useful." | Every entry is evidence later runs trust without checking. Add only concepts with a conflict, a field meaning, or use on two screens. |
 | "The file exists but is outdated, so I rewrite it." | Existing entries record decisions. Show additions and conflicts and wait for approval. |
