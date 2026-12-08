@@ -102,6 +102,9 @@ describe('humanize skill execution contract', () => {
     expect(glossary).toContain('Every entry starts with\n   `"note": "미확정"`');
     expect(glossary).toContain('Do not set `"$audience"` yourself.');
     expect(glossary).toContain('When the file exists, never overwrite it.');
+    expect(glossary).toContain('does not become\n     the value either. Propose no value, keep the name out of `avoid`');
+    expect(glossary).toContain('The majority count\n     is not that evidence.');
+    expect(glossary).toContain('is not a variant to avoid: list it among the candidates in\n   `note`.');
     expect(glossary).not.toContain('An unconfirmed entry outranks every other source');    const enRef = readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-strings-en.md'), 'utf8');
     expect(enRef).toContain('An entry whose `note` starts with `unconfirmed` (or `미확정`) is a draft value.');
     expect(readFileSync(join(REPO, 'x-humanize', 'skills', 'humanize', 'references', 'ui-strings-ko.md'), 'utf8')).toContain('`미확정`(영어 용어집은 `unconfirmed`)이 붙은 항목은 초안 값이다.');
@@ -143,7 +146,7 @@ describe('ui string regression cases', () => {
       'ko-term-two-names', 'ko-action-state-name', 'ko-three-sentence-why', 'ko-label-keeps-object',
       'ko-native-verb-button', 'ko-internal-name-flag', 'ko-spacing-coded', 'ko-area-input',
       'ko-tooltip-period-kept', 'ko-field-term-calque', 'ko-field-term-kept', 'ko-field-term-app-term',
-      'ko-glossary-draft-calque',
+      'ko-glossary-draft-calque', 'ko-glossary-draft-unsure',
     ]));
   });
 

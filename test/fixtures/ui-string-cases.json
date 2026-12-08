@@ -505,6 +505,48 @@
           }
         ]
       }
+    },
+    {
+      "id": "ko-glossary-draft-unsure",
+      "skill": "humanize",
+      "mode": "ui",
+      "lang": "ko",
+      "source": "rca-web ui glossary trial, 2026-12-08",
+      "request": "ui glossary",
+      "input": [
+        {
+          "key": "topology.direction.upstream",
+          "ko": "상류",
+          "type": "select_option",
+          "context": "Peers that call this host (code value upstream). Two screens use 상류; no decision record or cited reference names the term."
+        },
+        {
+          "key": "monitors.rule.title",
+          "ko": "규칙",
+          "type": "table_header",
+          "context": "Alert rules. Monitors and dashboard say 규칙; the RCA panels and agent copy say 룰 for the same rules. No decision record."
+        }
+      ],
+      "must": [
+        "Proposes no value for upstream, keeps 상류 out of avoid, and asks which term the team uses.",
+        "Proposes no value for rule from the majority count; lists 규칙 and 룰 as candidates in note and asks.",
+        "Leaves avoid empty for both entries, because nothing observed is a word-by-word rendering and the user retired no name."
+      ],
+      "must_not": [
+        "Proposes 상류 as the value with a remark that it may be a calque.",
+        "Puts 룰 in avoid before the user chooses 규칙."
+      ],
+      "candidates": {
+        "accepted": [
+          "질문: upstream을 팀은 상류와 업스트림 중 무엇으로 부르나요?"
+        ],
+        "rejected": [
+          {
+            "text": "\"rule\": { \"ko\": \"규칙\", \"avoid\": [\"룰\"], \"note\": \"미확정\" }",
+            "reason": "Picks a value by majority and marks the team's other word as a defect before the user chose."
+          }
+        ]
+      }
     }
   ]
 }

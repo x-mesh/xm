@@ -39,6 +39,14 @@ stops catching it. Every rule below protects that order.
      in `avoid`.
    - A name that passes S1-11 and is the only name the app uses becomes the
      proposed value, with its locations as evidence.
+   - A name you cannot clearly place on either side (`상류` for `upstream`:
+     a word-by-word rendering, or a word the field also uses?) does not become
+     the value either. Propose no value, keep the name out of `avoid`, and ask
+     which term the team uses. A doubt you mention beside a proposed value
+     still reads as a proposal.
+   - When the app uses two or more names that pass S1-11 (`규칙` and `룰`),
+     propose a value only when step 5 evidence picks one. The majority count
+     is not that evidence. Otherwise ask.
 5. **Propose a value only from evidence**, in this order: an explicit team
    decision the user points to or a decision record that names the choice; the
    name the app already uses and that passes step 4; a field reference cited in
@@ -53,8 +61,12 @@ stops catching it. Every rule below protects that order.
    wins over it. Its `avoid` list still applies. See `## Field terms` in
    `ui-meaning.md` and the glossary section of the language file.
 7. **`avoid` holds observed variants only.** List the word-by-word renderings
-   and retired names you found for that concept in this codebase. Do not add
-   words that could appear.
+   you found for that concept in this codebase, and the names the user retires
+   while reviewing the draft. Do not add words that could appear. Another
+   candidate the user has not ruled out (`룰` beside `규칙`, `장애` beside
+   `인시던트`) is not a variant to avoid: list it among the candidates in
+   `note`. `ui` mode checks every `avoid` hit as a suspect, so an early entry
+   makes the team's own word a suspect on every run.
 8. **Ask for the audience.** Do not set `"$audience"` yourself. Show the
    evidence (who the README says uses the tool, how many field terms the strings
    keep in English) and a recommended value, and ask once together with the open
@@ -98,5 +110,7 @@ Show the draft before writing anything:
 | "The docs folder uses this word, so the team chose it." | Docs written by the same generator repeat its calques. Only a decision that names the choice, or the user, settles a value. |
 | "The draft is obviously right, so I can drop `미확정`." | Dropping the mark makes the entry outrank every other source in later runs. Only the user's confirmation removes it. |
 | "This is a network tool, so the audience is expert." | The audience changes which rules apply to every string. Show the evidence and ask. |
+| "It might be a calque, but the app uses it, so I'll propose it and mention the doubt." | The user approves proposed values by default. A doubtful name gets no value and goes to the questions. |
+| "`룰` lost to `규칙`, so it goes in `avoid`." | Only the user retires a name. Until then it is a candidate in `note`, not a defect. |
 | "More entries make the glossary more useful." | Every entry is evidence later runs trust without checking. Add only concepts with a conflict, a field meaning, or use on two screens. |
 | "The file exists but is outdated, so I rewrite it." | Existing entries record decisions. Show additions and conflicts and wait for approval. |
