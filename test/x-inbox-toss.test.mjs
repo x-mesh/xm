@@ -166,7 +166,7 @@ describe('buildMemMeshPayload — pure MCP call-argument construction (no I/O, t
     expect(payload.pin_add).toEqual({
       content: `${item.id} — ${item.title}`,
       project_id: 'git-kit',
-      tags: [INBOX_PIN_TAG],
+      tags: [INBOX_PIN_TAG, item.id],
       importance: DEFAULT_PIN_IMPORTANCE,
     });
   });
@@ -331,7 +331,7 @@ describe('toss() — full orchestration (real resolveTarget + real ledger, no ne
       expect(result.ok).toBe(true);
       expect(result.memMeshProjectId).toBe('git-kit');
       expect(result.payload.pin_add.project_id).toBe('git-kit');
-      expect(result.payload.pin_add.tags).toEqual([INBOX_PIN_TAG]);
+      expect(result.payload.pin_add.tags).toEqual([INBOX_PIN_TAG, result.item.id]);
       expect(result.payload.add.project_id).toBe('git-kit');
       expect(JSON.parse(result.payload.add.content).id).toBe(result.item.id);
 

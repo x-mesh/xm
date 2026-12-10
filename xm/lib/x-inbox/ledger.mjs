@@ -187,6 +187,10 @@ function cleanupTemp(temp, guard) {
  * are created lazily on first write). A single corrupt/partial file is
  * skipped rather than failing the whole read — ledger reads back a session
  * hook's injected list (R8) and one bad file must not take the rest down.
+ * A file whose name is not `<item id>.json` is skipped too: `writeLedger()`
+ * names every file that way, and x-sync pull saves a conflicting remote
+ * copy as `<id>.<machine id>.json`. Reading that copy listed the same toss
+ * twice (term-mesh `.xm/inbox`, 2026-08-27 items).
  * Returns items sorted by created_at ascending (falls back to id).
  */
 export function readLedger(dir) {
@@ -196,7 +200,9 @@ export function readLedger(dir) {
   for (const file of files) {
     try {
       const raw = readFileSync(join(dir, file), 'utf8');
-      items.push(JSON.parse(raw));
+      const item = JSON.parse(raw);
+      if (`${item?.id}.json` !== file) continue;
+      items.push(item);
     } catch {
       // Corrupt or mid-write file — skip, don't fail the whole ledger read.
       continue;

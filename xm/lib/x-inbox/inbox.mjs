@@ -27,6 +27,8 @@ import {
   readLedger, writeLedger, writeLedgerIfAbsent, reconcile, RECONCILE_ACTIONS, validateItem,
 } from './ledger.mjs';
 import { resolveMemMeshProjectId } from './target.mjs';
+import { PIN_MEMORY_MARKER } from './toss.mjs';
+import { isClosedElsewhere, otherClaimants } from './state.mjs';
 import { join, resolve } from 'node:path';
 
 /**
@@ -56,10 +58,30 @@ export class InboxItemNotFoundError extends Error {
 }
 
 /** Thrown when a mem-mesh memory body cannot safely become a local inbox item. */
+/**
+ * Thrown by `take()` when another machine already took or closed the item,
+ * according to the shared state pins (`state.mjs`). Claims are advisory, so
+ * `take(..., { force: true })` overrides a claim; a remote close is final.
+ */
+export class InboxClaimedError extends Error {
+  constructor(message, item) {
+    super(message);
+    this.name = 'InboxClaimedError';
+    this.item = item;
+  }
+}
+
+/**
+ * `code` tells "the body is not there" (`no_match`) apart from "this
+ * response cannot show it" (`invalid_json`, `bad_shape`, `no_content`) and
+ * `conflict`. A sender checking for an already-stored body may call `add`
+ * only on `no_match`; any other code would store a second copy.
+ */
 export class InboxMaterializationError extends Error {
-  constructor(message) {
+  constructor(message, code = 'rejected') {
     super(message);
     this.name = 'InboxMaterializationError';
+    this.code = code;
   }
 }
 
@@ -137,8 +159,8 @@ export function materializeMemory(dir, memoryContent, opts = {}) {
 }
 
 /**
- * Pick the delivery memory for `tossId` out of a raw mem-mesh `search`
- * response, so the receiving agent never decodes JSON by hand.
+ * Pick the delivery memory for `tossId` out of a raw mem-mesh `search` or
+ * `context` response, so the receiving agent never decodes JSON by hand.
  *
  * Each search result's `content` is the toss body serialized as a string.
  * Agents copying that out of the search response's text kept writing the
@@ -152,7 +174,15 @@ export function materializeMemory(dir, memoryContent, opts = {}) {
  * delivery; differing bodies under one toss id are refused rather than
  * guessed between.
  *
- * @param {string|object|object[]} searchResponse whole envelope (`{results:[...]}`) or its `results` array
+ * mem-mesh `search` returns `title`/`abstract` summaries without `content`
+ * unless asked for `read_view: "raw"` and `response_format: "full"`. A
+ * response whose memories all lack `content` is reported as such, because
+ * it proves nothing about whether the body exists
+ * (toss-20261209-ed751aa5 was refused this way while its body was stored).
+ *
+ * @param {string|object|object[]} searchResponse a `search` envelope
+ *   (`{results:[...]}`) or its `results` array, or a `context` response
+ *   (`{primary_memory}`, or `{memories:[{primary_memory}]}` for `ids`)
  * @param {string} tossId
  * @returns {{ content: string, memoryId: string|null }}
  */
@@ -161,11 +191,19 @@ export function selectTossMemory(searchResponse, tossId) {
   try {
     parsed = typeof searchResponse === 'string' ? JSON.parse(searchResponse) : searchResponse;
   } catch {
-    throw new InboxMaterializationError('search response is not valid JSON');
+    throw new InboxMaterializationError('search response is not valid JSON', 'invalid_json');
   }
-  const results = Array.isArray(parsed) ? parsed : parsed?.results;
-  if (!Array.isArray(results)) {
-    throw new InboxMaterializationError('expected mem-mesh search\'s `results` array (or the whole response)');
+  const results = responseMemories(parsed);
+  if (results === null) {
+    throw new InboxMaterializationError('expected a mem-mesh search response (`results`) or a context response (`primary_memory` or `memories`)', 'bad_shape');
+  }
+  if (results.length > 0 && !results.some((r) => typeof r?.content === 'string')) {
+    throw new InboxMaterializationError(
+      `none of the ${results.length} memories in the response carries \`content\` (search returns summaries by default): `
+        + 'fetch the body with context(memory_id, read_view="raw", response_format="full"), '
+        + 'or search with read_view="raw" and response_format="full"',
+      'no_content',
+    );
   }
 
   const matches = [];
@@ -182,15 +220,26 @@ export function selectTossMemory(searchResponse, tossId) {
   if (matches.length === 0) {
     throw new InboxMaterializationError(
       `no search result carries a body with id ${JSON.stringify(tossId)} (${results.length} result(s) checked)`,
+      'no_match',
     );
   }
   if (new Set(matches.map((m) => m.content)).size > 1) {
     throw new InboxMaterializationError(
       `search results hold different bodies for ${JSON.stringify(tossId)}: memories ${matches.map((m) => m.id).join(', ')}`,
+      'conflict',
     );
   }
   const [first] = matches;
   return { content: first.content, memoryId: typeof first.id === 'string' ? first.id : null };
+}
+
+/** Memories in a `search` or `context` response; `null` for any other shape. */
+function responseMemories(parsed) {
+  if (Array.isArray(parsed)) return parsed;
+  if (Array.isArray(parsed?.results)) return parsed.results;
+  if (parsed?.primary_memory) return [parsed.primary_memory];
+  if (Array.isArray(parsed?.memories)) return parsed.memories.map((m) => m?.primary_memory).filter(Boolean);
+  return null;
 }
 
 function findItemOrThrow(dir, id) {
@@ -237,6 +286,18 @@ export function take(dir, id, opts = {}) {
   // it through `take` would leave that receipt attached to an in-progress
   // item and make a later terminal transition contradictory.
   if (item.status === 'resolved' || item.status === 'dismissed') return item;
+  if (isClosedElsewhere(item)) {
+    const { state, closed_by: by } = item.remote_state;
+    throw new InboxClaimedError(`${id} was already ${state} on ${by ?? 'another machine'}; nothing to take`, item);
+  }
+  const claimants = otherClaimants(item, opts.host);
+  if (claimants.length > 0 && !opts.force) {
+    throw new InboxClaimedError(
+      `${id} is already taken on ${claimants.join(', ')} (as of ${item.remote_state.checked_at ?? 'unknown'}); `
+        + 'use --force to take it anyway, for example when that machine abandoned it',
+      item,
+    );
+  }
   const { resolved_at: _resolvedAt, ...openItem } = item;
   const updated = {
     ...openItem,
@@ -427,6 +488,15 @@ function pinTossId(content) {
   return match ? match[1] : null;
 }
 
+/** The body's memory id at the end of a pin (`toss.mjs` PIN_MEMORY_MARKER); null for older pins. */
+function pinMemoryId(content) {
+  if (typeof content !== 'string') return null;
+  const at = content.lastIndexOf(PIN_MEMORY_MARKER);
+  if (at < 0) return null;
+  const id = content.slice(at + PIN_MEMORY_MARKER.length).trim();
+  return /^[A-Za-z0-9_-]{8,100}$/.test(id) ? id : null;
+}
+
 /** Actions `pinInventory()` reports. `RECONCILE_ACTIONS` names the decision;
  *  these name the work the skill must then perform through MCP. */
 export const INVENTORY_ACTIONS = Object.freeze({
@@ -478,12 +548,18 @@ export function pinInventory(dir, pins, opts = {}) {
 
   const pinReports = pins.map((pin) => {
     const tossId = pinTossId(pin?.content);
-    const base = { pin_id: pin?.id ?? null, toss_id: tossId, content: pin?.content ?? null };
+    const base = {
+      pin_id: pin?.id ?? null, toss_id: tossId, memory_id: pinMemoryId(pin?.content), content: pin?.content ?? null,
+    };
     if (tossId === null) {
       // Report it rather than guessing — the skill asks the sender to re-toss.
       return { ...base, action: INVENTORY_ACTIONS.UNMAPPABLE, reason: 'pin_has_no_toss_id' };
     }
     const item = byId.get(tossId) ?? null;
+    if (isClosedElsewhere(item)) {
+      // Another machine's resolve completed this delivery pin; not a dead pin.
+      return { ...base, action: INVENTORY_ACTIONS.NONE, reason: 'closed_elsewhere' };
+    }
     // A listed pin exists by construction; mem-mesh's 7-day auto-close is the
     // only way it reads `completed` (see reconcileGivenItem's note).
     const pinState = { status: pin?.status === 'completed' ? 'completed' : 'in_progress' };
@@ -501,6 +577,7 @@ export function pinInventory(dir, pins, opts = {}) {
     const pinId = item.mem_mesh?.pin_id ?? null;
     const base = { id: item.id, status: item.status, pin_id: pinId };
     if (!complete) return { ...base, action: INVENTORY_ACTIONS.NONE, reason: 'listing_incomplete' };
+    if (isClosedElsewhere(item)) return { ...base, action: INVENTORY_ACTIONS.NONE, reason: 'closed_elsewhere' };
     if (pinId !== null && listedPinIds.has(pinId)) {
       return { ...base, action: INVENTORY_ACTIONS.NONE, reason: 'pin_listed' };
     }

@@ -49,7 +49,7 @@ describe('xm local-fix — sender outbox + target worktree preparation', () => {
       expect(out.target_worktree).toBe(worktree);
       expect(out.branch).toBe(`local-fix/${out.item_id}`);
       expect(out.mcp_calls.pin_add.project_id).toBe('target-project');
-      expect(out.mcp_calls.pin_add.tags).toEqual(['inbox', 'local-fix']);
+      expect(out.mcp_calls.pin_add.tags).toEqual(['inbox', out.item_id, 'local-fix']);
       expect(existsSync(out.outbox_path)).toBe(true);
       expect(existsSync(join(target, '.xm', 'inbox'))).toBe(false);
       expect(readFileSync(log, 'utf8')).toContain(`1:worktree acquire local-fix/${out.item_id} --from HEAD --json`);

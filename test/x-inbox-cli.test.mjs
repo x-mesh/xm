@@ -16,7 +16,7 @@ import {
   mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -85,7 +85,7 @@ describe('xm inbox help', () => {
 });
 
 describe('xm toss --json — capture only, zero network, prints MCP payload', () => {
-  test('writes the outbox with an empty mem_mesh and prints pin_add/add args', () => {
+  test('writes the outbox with an empty mem_mesh and prints add first; record then prints a pin_add naming the memory', () => {
     const home = mkdtempSync(join(tmpdir(), 'x-inbox-cli-home-'));
     const targetDir = mkdtempSync(join(tmpdir(), 'x-inbox-cli-target-'));
     const senderDir = mkdtempSync(join(tmpdir(), 'x-inbox-cli-sender-'));
@@ -113,12 +113,7 @@ describe('xm toss --json — capture only, zero network, prints MCP payload', ()
       expect(parsed.ok).toBe(true);
       expect(parsed.mem_mesh_project_id).toBe('git-kit');
       expect(parsed.item_id).toMatch(/^toss-\d{8}-[a-f0-9]{8}$/);
-      expect(parsed.mcp_calls.pin_add).toEqual({
-        content: `${parsed.item_id} — land reports paused as ok`,
-        project_id: 'git-kit',
-        tags: ['inbox'],
-        importance: 3,
-      });
+      expect(Object.keys(parsed.mcp_calls)).toEqual(['add']);
       expect(parsed.mcp_calls.add.project_id).toBe('git-kit');
       expect(parsed.mcp_calls.add.category).toBe('bug');
       expect(JSON.parse(parsed.mcp_calls.add.content).id).toBe(parsed.item_id);
@@ -126,6 +121,21 @@ describe('xm toss --json — capture only, zero network, prints MCP payload', ()
       expect(existsSync(parsed.outbox_path)).toBe(true);
       const onDisk = JSON.parse(readFileSync(parsed.outbox_path, 'utf8'));
       expect(onDisk.mem_mesh).toEqual({});
+
+      const memoryId = 'bdb31993-d22e-425e-8e7e-03d5dad2f126';
+      const recorded = runCli(['record', parsed.item_id, '--memory-id', memoryId, '--json'], { home, cwd: senderDir });
+      expect(recorded.status).toBe(0);
+      expect(JSON.parse(recorded.stdout).mcp_calls).toEqual({
+        pin_add: {
+          content: `${parsed.item_id} — land reports paused as ok · memory ${memoryId}`,
+          project_id: 'git-kit',
+          tags: ['inbox', parsed.item_id],
+          importance: 3,
+        },
+      });
+
+      const pinned = runCli(['record', parsed.item_id, '--pin-id', 'pin-1', '--json'], { home, cwd: senderDir });
+      expect(JSON.parse(pinned.stdout).mcp_calls).toBeUndefined();
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(targetDir, { recursive: true, force: true });
@@ -148,6 +158,39 @@ describe('xm toss --json — capture only, zero network, prints MCP payload', ()
       const parsed = JSON.parse(stdout);
       expect(parsed.ok).toBe(false);
       expect(parsed.reason).toBe('unregistered');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(senderDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('xm toss --remote — a target with no checkout on this machine', () => {
+  test('addresses the mem-mesh project id directly, and still refuses it without --remote', () => {
+    const home = mkdtempSync(join(tmpdir(), 'x-inbox-cli-home-'));
+    const senderDir = mkdtempSync(join(tmpdir(), 'x-inbox-cli-sender-'));
+    try {
+      writeRegistry(home, []);
+      const args = ['toss', 'term-mesh', 'title', '--command', 'cmd', '--output', 'out', '--fix', 'fix', '--json'];
+
+      const local = runCli(args, { home, cwd: senderDir });
+      expect(local.status).toBe(1);
+      expect(JSON.parse(local.stdout).reason).toBe('unregistered');
+
+      const remote = runCli([...args, '--remote'], { home, cwd: senderDir });
+      expect(remote.status).toBe(0);
+      const parsed = JSON.parse(remote.stdout);
+      expect(parsed.mem_mesh_project_id).toBe('term-mesh');
+      expect(parsed.mcp_calls.add.project_id).toBe('term-mesh');
+      const onDisk = JSON.parse(readFileSync(parsed.outbox_path, 'utf8'));
+      expect(onDisk.delivery_target_project).toBe('term-mesh');
+
+      const recorded = runCli(['record', parsed.item_id, '--memory-id', 'mem-12345678', '--json'], { home, cwd: senderDir });
+      expect(JSON.parse(recorded.stdout).mcp_calls.pin_add.project_id).toBe('term-mesh');
+
+      const bad = runCli(['toss', 'not a/valid id', 'title', '--command', 'cmd', '--output', 'out', '--fix', 'fix', '--remote', '--json'], { home, cwd: senderDir });
+      expect(bad.status).toBe(1);
+      expect(JSON.parse(bad.stdout).reason).toBe('invalid_remote_id');
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(senderDir, { recursive: true, force: true });
@@ -532,6 +575,107 @@ describe('xm inbox materialize — memory body to local inbox only', () => {
   });
 });
 
+describe('xm inbox materialize — real mem-mesh response shapes (toss-20261209-ed751aa5)', () => {
+  // Shapes copied from live mem-mesh responses on 2026-12-10; ids and text are synthetic.
+  const payload = {
+    id: 'toss-20261209-ed751aa5', from_project: 'local', to_project: 'receiver',
+    created_at: '2026-12-09T23:16:04.282Z', status: 'captured', title: 'hook points at a deleted worktree',
+    why: 'w', repro: { command: 'grep -n agent-title.sh hooks.json', output: '72: "command": "/gone/agent-title.sh"\n', truncated: false },
+    anchors: { from_commit: null, to_files: [] }, fix_direction: 'f', mem_mesh: {}, delivery_target_project: 'receiver',
+  };
+  const BODY_ID = 'bdb31993-d22e-425e-8e7e-03d5dad2f126';
+  const conversation = (id) => ({
+    id, content: `Q: /xm:inbox\n\nA: ${payload.id} could not be materialized`, category: 'idea', project_id: 'receiver',
+  });
+  const body = {
+    id: BODY_ID, content: JSON.stringify(payload), category: 'bug', project_id: 'receiver', tags: null, title: null, abstract: null,
+  };
+
+  function withProject(fn) {
+    const home = mkdtempSync(join(tmpdir(), 'x-inbox-cli-home-'));
+    const projectDir = mkdtempSync(join(tmpdir(), 'x-inbox-cli-project-'));
+    try {
+      mkdirSync(join(projectDir, '.mem-mesh'), { recursive: true });
+      writeFileSync(join(projectDir, '.mem-mesh', 'project-id'), 'receiver\n');
+      fn({ home, projectDir, file: (name, value) => {
+        const path = join(projectDir, name);
+        writeFileSync(path, JSON.stringify(value));
+        return path;
+      } });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  }
+
+  test('a default search response (summaries, no content) is refused with the reason, not as a missing body', () => {
+    withProject(({ home, projectDir, file }) => {
+      const summaries = file('search.json', {
+        results: [
+          { id: 'conv-1', category: 'decision', title: 't', abstract: 'a' },
+          { id: BODY_ID, category: 'bug', title: 'Codex hook', abstract: 'summary of the body' },
+        ],
+        total: 2, format: 'standard', compressed: true,
+      });
+      const r = runCli(['materialize', '--search-file', summaries, '--toss-id', payload.id, '--json'], { home, cwd: projectDir });
+      expect(r.status).toBe(1);
+      const { message } = JSON.parse(r.stdout);
+      expect(message).toContain('carries `content`');
+      expect(message).toContain('context(memory_id');
+      expect(existsSync(join(projectDir, '.xm', 'inbox'))).toBe(false);
+    });
+  });
+
+  test('a full search response picks the body even when conversation memories that quote the id rank first', () => {
+    withProject(({ home, projectDir, file }) => {
+      const full = file('search.json', { results: [conversation('conv-1'), conversation('conv-2'), body], total: 3 });
+      const r = runCli(['materialize', '--search-file', full, '--toss-id', payload.id, '--json'], { home, cwd: projectDir });
+      expect(r.status).toBe(0);
+      expect(JSON.parse(r.stdout).item.mem_mesh.memory_id).toBe(BODY_ID);
+    });
+  });
+
+  test('context(memory_id) and context(ids) responses materialize the primary memory only', () => {
+    withProject(({ home, projectDir, file }) => {
+      const single = file('context.json', { primary_memory: body, related_memories: [conversation('conv-1')], timeline: [] });
+      const r = runCli(['materialize', '--search-file', single, '--toss-id', payload.id, '--pin-id', 'pin-1', '--json'], { home, cwd: projectDir });
+      expect(r.status).toBe(0);
+      const created = JSON.parse(r.stdout);
+      expect(created.created).toBe(true);
+      expect(created.item.repro.output).toBe(payload.repro.output);
+      expect(created.item.mem_mesh).toEqual({ memory_id: BODY_ID, pin_id: 'pin-1' });
+
+      // A related memory holding the body is not a primary result and is not used.
+      const batchOnlyRelated = file('batch-related.json', {
+        memories: [{ primary_memory: conversation('conv-1'), related_memories: [body] }], not_found: [], batch: true,
+      });
+      const miss = runCli(['materialize', '--search-file', batchOnlyRelated, '--toss-id', payload.id, '--json'], { home, cwd: projectDir });
+      expect(miss.status).toBe(1);
+
+      const batch = file('batch.json', {
+        memories: [{ primary_memory: conversation('conv-1') }, { primary_memory: body }], not_found: [], batch: true,
+      });
+      const again = runCli(['materialize', '--search-file', batch, '--toss-id', payload.id, '--json'], { home, cwd: projectDir });
+      expect(again.status).toBe(0);
+      expect(JSON.parse(again.stdout).created).toBe(false);
+    });
+  });
+
+  test('reconcile reports the memory id carried by a new pin, and null for an older pin', () => {
+    withProject(({ home, projectDir }) => {
+      const pins = [
+        { id: 'pin-new', status: 'in_progress', content: `${payload.id} — title · memory ${BODY_ID}` },
+        { id: 'pin-old', status: 'in_progress', content: 'toss-20261201-aaaaaaaa — older title' },
+      ];
+      const r = runCli(['reconcile', '--pins', JSON.stringify(pins), '--json'], { home, cwd: projectDir });
+      expect(r.status).toBe(0);
+      const reports = JSON.parse(r.stdout).pins;
+      expect(reports.find((p) => p.pin_id === 'pin-new')).toMatchObject({ toss_id: payload.id, memory_id: BODY_ID, action: 'materialize' });
+      expect(reports.find((p) => p.pin_id === 'pin-old')).toMatchObject({ toss_id: 'toss-20261201-aaaaaaaa', memory_id: null });
+    });
+  });
+});
+
 describe('xm inbox resolve — evidence gate and delivery-pin close', () => {
   test('refuses an evidence-free resolve, still allows the idempotent repeat, and emits pin_complete', () => {
     const home = mkdtempSync(join(tmpdir(), 'x-inbox-cli-home-'));
@@ -576,6 +720,173 @@ describe('xm inbox resolve — evidence gate and delivery-pin close', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('xm inbox pending — undelivered outbox items and their resend payload', () => {
+  function setup() {
+    const home = mkdtempSync(join(tmpdir(), 'x-inbox-cli-home-'));
+    const targetDir = mkdtempSync(join(tmpdir(), 'x-inbox-cli-target-'));
+    const senderDir = mkdtempSync(join(tmpdir(), 'x-inbox-cli-sender-'));
+    mkdirSync(join(targetDir, '.xm'), { recursive: true });
+    mkdirSync(join(targetDir, '.mem-mesh'), { recursive: true });
+    writeFileSync(join(targetDir, '.mem-mesh', 'project-id'), 'git-kit\n');
+    writeRegistry(home, [makeEntry('git-kit', targetDir)]);
+    const cleanup = () => [home, targetDir, senderDir].forEach((d) => rmSync(d, { recursive: true, force: true }));
+    return { home, targetDir, senderDir, cleanup };
+  }
+
+  function tossJson(ctx) {
+    const r = runCli([
+      'toss', 'git-kit', 'title', '--command', 'cmd', '--output', 'out', '--fix', 'fix', '--json',
+    ], { home: ctx.home, cwd: ctx.senderDir });
+    expect(r.status).toBe(0);
+    return JSON.parse(r.stdout);
+  }
+
+  function pending(ctx, extra = [], cwd = ctx.senderDir) {
+    const r = runCli(['pending', ...extra, '--json'], { home: ctx.home, cwd });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe('');
+    return JSON.parse(r.stdout);
+  }
+
+  function writeOutboxItem(dir, item) {
+    const outbox = join(dir, '.xm', 'outbox');
+    mkdirSync(outbox, { recursive: true });
+    writeFileSync(join(outbox, `${item.id}.json`), JSON.stringify(item, null, 2));
+  }
+
+  test('a never-delivered toss is listed with the exact payload toss printed', () => {
+    const ctx = setup();
+    try {
+      const tossed = tossJson(ctx);
+      const { items } = pending(ctx);
+
+      expect(items).toHaveLength(1);
+      expect(items[0].id).toBe(tossed.item_id);
+      expect(items[0].missing).toEqual(['pin_add', 'add']);
+      expect(items[0].mem_mesh_project_id).toBe('git-kit');
+      expect(items[0].mcp_calls).toEqual(tossed.mcp_calls);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  test('a half-delivered toss returns only the missing call; a fully recorded one drops out', () => {
+    const ctx = setup();
+    try {
+      const tossed = tossJson(ctx);
+      runCli(['record', tossed.item_id, '--pin-id', 'pin-abc', '--json'], { home: ctx.home, cwd: ctx.senderDir });
+
+      const half = pending(ctx).items;
+      expect(half).toHaveLength(1);
+      expect(half[0].missing).toEqual(['add']);
+      expect(half[0].mcp_calls).toEqual({ add: tossed.mcp_calls.add });
+
+      runCli(['record', tossed.item_id, '--memory-id', 'mem-xyz', '--json'], { home: ctx.home, cwd: ctx.senderDir });
+      expect(pending(ctx).items).toEqual([]);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  test('--all scans registered projects; without it only the current project is read', () => {
+    const ctx = setup();
+    try {
+      const tossed = tossJson(ctx);
+      writeRegistry(ctx.home, [makeEntry('git-kit', ctx.targetDir), makeEntry('sender', ctx.senderDir)]);
+
+      expect(pending(ctx, [], ctx.targetDir).items).toEqual([]);
+      const all = pending(ctx, ['--all'], ctx.targetDir);
+      expect(all.items.map((i) => i.id)).toEqual([tossed.item_id]);
+      expect(all.items[0].project_path).toBe(resolve(ctx.senderDir));
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  test('a body that landed without its pin gets a pin_add naming that memory', () => {
+    const ctx = setup();
+    try {
+      const tossed = tossJson(ctx);
+      runCli(['record', tossed.item_id, '--memory-id', 'mem-12345678', '--json'], { home: ctx.home, cwd: ctx.senderDir });
+
+      const [item] = pending(ctx).items;
+      expect(item.missing).toEqual(['pin_add']);
+      expect(item.mcp_calls.pin_add.content).toBe(`${tossed.item_id} — title · memory mem-12345678`);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  test('record --search-file finds an already-landed body by its id, not by a mention', () => {
+    const ctx = setup();
+    try {
+      const tossed = tossJson(ctx);
+      const mention = { id: 'conv-0001', content: `Q: /xm:inbox\n\nA: ${tossed.item_id} could not be materialized` };
+      const searchFile = join(ctx.senderDir, 'search.json');
+
+      writeFileSync(searchFile, JSON.stringify({ results: [mention] }));
+      const miss = runCli(['record', tossed.item_id, '--search-file', searchFile, '--json'], { home: ctx.home, cwd: ctx.senderDir });
+      expect(miss.status).toBe(1);
+      expect(JSON.parse(miss.stdout).reason).toBe('no_match');
+      expect(pending(ctx).items[0].missing).toEqual(['pin_add', 'add']);
+
+      // A summaries-only search cannot show whether the body exists: a distinct
+      // reason, so the skill repeats the search instead of storing a second body.
+      writeFileSync(searchFile, JSON.stringify({ results: [{ id: 'body-0001', title: 't', abstract: 'a' }], format: 'standard' }));
+      const summaries = runCli(['record', tossed.item_id, '--search-file', searchFile, '--json'], { home: ctx.home, cwd: ctx.senderDir });
+      expect(summaries.status).toBe(1);
+      expect(JSON.parse(summaries.stdout).reason).toBe('no_content');
+      expect(pending(ctx).items[0].missing).toEqual(['pin_add', 'add']);
+
+      writeFileSync(searchFile, JSON.stringify({
+        results: [mention, { id: 'body-0001', content: tossed.mcp_calls.add.content }],
+      }));
+      const hit = runCli(['record', tossed.item_id, '--search-file', searchFile, '--json'], { home: ctx.home, cwd: ctx.senderDir });
+      expect(hit.status).toBe(0);
+      const parsed = JSON.parse(hit.stdout);
+      expect(parsed.item.mem_mesh).toEqual({ memory_id: 'body-0001' });
+      expect(parsed.mcp_calls.pin_add.content).toEndWith(' · memory body-0001');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  test('items the receiver already took or closed are not resent', () => {
+    const ctx = setup();
+    try {
+      const base = {
+        from_project: 'sender', to_project: 'git-kit', created_at: '2026-12-01T00:00:00.000Z',
+        title: 't', delivery_target_project: 'git-kit', mem_mesh: {},
+      };
+      for (const status of ['in_progress', 'resolved', 'dismissed']) {
+        writeOutboxItem(ctx.senderDir, { ...base, id: `toss-20261201-${status.slice(0, 8)}`, status });
+      }
+      expect(pending(ctx).items).toEqual([]);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  test('a legacy item without delivery_target_project resolves the registry id, or reports why it cannot', () => {
+    const ctx = setup();
+    try {
+      const base = {
+        from_project: 'sender', created_at: '2026-07-01T00:00:00.000Z', title: 't', status: 'captured', mem_mesh: {},
+      };
+      writeOutboxItem(ctx.senderDir, { ...base, id: 'toss-20260701-aaaaaaaa', to_project: 'git-kit' });
+      writeOutboxItem(ctx.senderDir, { ...base, id: 'toss-20260701-bbbbbbbb', to_project: 'gone-project' });
+
+      const [known, gone] = pending(ctx).items;
+      expect(known.mem_mesh_project_id).toBe('git-kit');
+      expect(known.mcp_calls.add.project_id).toBe('git-kit');
+      expect(gone.mcp_calls).toBeUndefined();
+      expect(gone.error).toContain('gone-project');
+    } finally {
+      ctx.cleanup();
     }
   });
 });
