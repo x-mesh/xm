@@ -18,6 +18,24 @@ const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const MAX_MESSAGE_LENGTH = 16384;
 const ENVELOPE_TAG = /<\s*\/?\s*cross-session-message\b[^>]*>/gi;
 
+function meshTarget(options) {
+  const targets = options['--to'] || [];
+  if (!targets.some(target => target.startsWith('mesh:'))) return null;
+  if (targets.length !== 1) throw new Error('mesh send requires one explicit recipient');
+  const address = targets[0].slice('mesh:'.length);
+  const boundary = address.lastIndexOf('/');
+  const host = address.slice(0, boundary);
+  const agent = address.slice(boundary + 1);
+  if (boundary <= 0 || !host.trim() || !agent.trim() || /[\x00-\x1f\x7f]/.test(address)) {
+    throw new Error('--to requires mesh:HOST/AGENT');
+  }
+  const unsupported = ['--provider', '--thread', '--session', '--project', '--expect-reply',
+    '--in-reply-to', '--from-provider', '--from-session'].find(flag => options[flag]);
+  if (unsupported) throw new Error(`mesh send does not support ${unsupported}`);
+  if (options['--kind'] === 'command') throw new Error('mesh send accepts messages only');
+  return address;
+}
+
 function parseArgs(argv) {
   const [command = 'chat', ...rest] = argv;
   if (['help', '--help', '-h'].includes(command)) return { command: 'help', options: {} };
@@ -55,11 +73,11 @@ function parseArgs(argv) {
     return { command, options };
   }
   if (Boolean(options['--message']) === Boolean(options['--message-file'])) throw new Error('send requires exactly one of --message or --message-file');
-  if (options['--to']) {
+  if (options['--to'] && !meshTarget(options)) {
     if (options['--thread'] || options['--session'] || options['--provider']) throw new Error('--to cannot be combined with --provider, --thread or --session');
     for (const target of options['--to']) if (!/^(codex|claude|agy|cursor):[0-9a-f-]{36}$/i.test(target) || !THREAD_ID.test(target.split(':')[1]) || !['codex', 'claude', 'agy', 'cursor'].includes(target.split(':')[0])) throw new Error('--to requires provider:UUID');
     if (new Set(options['--to'].map(target => target.toLowerCase())).size !== options['--to'].length) throw new Error('duplicate recipient');
-  } else {
+  } else if (!options['--to']) {
     const targetFlag = provider === 'codex' ? '--thread' : '--session';
     const otherTargetFlag = provider === 'codex' ? '--session' : '--thread';
     if (!options[targetFlag] || options[otherTargetFlag]) throw new Error(`send with --provider ${provider} requires ${targetFlag}`);
@@ -615,10 +633,40 @@ async function sendAgyMessage(options) {
     note: 'AGY agentapi accepted the request; this is not proof the receiver read or acted.' };
 }
 
+function sendMeshMessage(address, message, requestId) {
+  const failed = reason => ({ ok: false, provider: 'mesh', address, state: 'failed',
+    delivered: false, request_id: requestId, reason });
+  const result = spawnSync('tm-agent', ['send', '--request-id', requestId, '--', address, message], {
+    encoding: 'utf8', timeout: 100_000,
+  });
+  if (result.error?.code === 'ENOENT') return failed('tm_agent_not_found');
+  if (result.error || result.signal) return failed('mesh_outcome_unconfirmed');
+  let receipt;
+  try {
+    receipt = JSON.parse(result.stdout);
+  } catch {
+    return failed('invalid_mesh_receipt');
+  }
+  if (receipt?.request_id !== requestId) return failed('invalid_mesh_receipt');
+  if (receipt.state === 'failed' && receipt.ok === false) {
+    return failed(typeof receipt.reason === 'string' && receipt.reason || 'mesh_send_failed');
+  }
+  if (result.status !== 0 || receipt.ok !== true || !['submitted', 'delivered'].includes(receipt.state)) {
+    return failed('invalid_mesh_receipt');
+  }
+  return { ok: true, provider: 'mesh', address, state: receipt.state,
+    delivered: receipt.state === 'delivered', request_id: requestId };
+}
+
 async function dispatchSend(options) {
   const requestId = options['--request-id'] || randomUUID();
   const message = readMessage(options);
   if (!message?.trim() || message.length > MAX_MESSAGE_LENGTH) throw new Error(`message must contain 1-${MAX_MESSAGE_LENGTH} characters`);
+  const address = meshTarget(options);
+  if (address !== null) {
+    const result = sendMeshMessage(address, message, requestId);
+    return { ok: result.ok, request_id: requestId, state: result.state, results: [result] };
+  }
   const targets = options['--to'] || [`${options['--provider'] || 'codex'}:${options['--thread'] || options['--session']}`];
   const results = [];
   for (const target of targets) {
@@ -645,7 +693,7 @@ async function dispatchSend(options) {
 
 async function main(argv) {
   const { command, options } = parseArgs(argv);
-  if (command === 'help') return { ok: true, usage: 'xm relay sessions [--provider codex|claude|agy|cursor] [--project ID] | xm relay chat [--project ID] [--provider PROVIDER] [--message-file PATH] | xm relay send (--to PROVIDER:UUID ... | --provider PROVIDER --thread/--session UUID) (--message TEXT | --message-file PATH|-) [--kind message|command] [--request-id UUID] [--in-reply-to UUID] [--expect-reply] [--from-provider PROVIDER --from-session UUID]', note: 'Chat selects message recipients only. No tmux, attach, resume, or new conversation is launched. AGY requires local agentapi backend context.' };
+  if (command === 'help') return { ok: true, usage: 'xm relay sessions [--provider codex|claude|agy|cursor] [--project ID] | xm relay chat [--project ID] [--provider PROVIDER] [--message-file PATH] | xm relay send (--to PROVIDER:UUID ... | --to mesh:HOST/AGENT | --provider PROVIDER --thread/--session UUID) (--message TEXT | --message-file PATH|-) [--kind message|command] [--request-id UUID] [--in-reply-to UUID] [--expect-reply] [--from-provider PROVIDER --from-session UUID]', note: 'Chat selects message recipients only. No tmux, attach, resume, or new conversation is launched. AGY requires local agentapi backend context.' };
   if (command === 'sessions') return listProvider(options['--provider'] || 'codex', options['--project']);
   if (command === 'chat') {
     await runChat(options, { listProvider, registryProject, projectNameFor: createProjectNameResolver(), send: dispatchSend,
