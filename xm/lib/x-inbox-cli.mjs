@@ -9,16 +9,20 @@
  * Subcommands (this file, invoked as `node x-inbox-cli.mjs <sub> ...`):
  *   toss <project> "<title>" --command <cmd> --output <text> --fix <text>
  *        [--why <text>] [--output-file <path>] [--to-files a,b,c]
- *        [--from-commit <hash>] [--json]
+ *        [--from-commit <hash>] [--remote] [--json]
  *   list [--json]
- *   take <id>
+ *   take <id> [--force] [--json]
  *   resolve|done <id> --summary <text> --verification <text> [--json]
  *   drop <id> --summary <text> [--json]
- *   record <id> [--pin-id <id>] [--memory-id <id>] [--scope outbox|inbox] [--json]
+ *   record <id> [--pin-id <id>] [--memory-id <id> | --search-file <path>] [--scope outbox|inbox] [--json]
  *   materialize --content <memory-json> | --content-file <path>
  *               | --search-file <path> --toss-id <id>
  *               [--memory-id <id>] [--pin-id <id>] [--json]
  *   reconcile --pins <pin_list-json> | --pins-file <path> [--partial] [--json]
+ *   pending [--all] [--json] [--session-hook]
+ *   sent [--all] [--json]
+ *   state --pins-file <path> [--json]
+ *   remote-status <toss-id> --pins-file <path> [--json]
  *
  * NO NETWORK CALLS ANYWHERE IN THIS FILE (t11 invariant). This process is a
  * plain `node` subprocess — it shares neither Claude Code's MCP session nor
@@ -26,11 +30,12 @@
  * belong to the SKILL that drives `/xm:toss` / `/xm:inbox` (it runs inside
  * Claude Code and already has a live, authenticated MCP session):
  *   - `toss --json` captures + writes the outbox item, then prints the exact
- *     MCP arguments (`toss.mjs`'s `buildMemMeshPayload()`) for the skill to
- *     pass to `mcp__mem-mesh__pin_add` / `mcp__mem-mesh__add` itself.
+ *     `add` arguments (`toss.mjs`'s `buildMemMeshPayload()`) for the skill to
+ *     pass to `mcp__mem-mesh__add` itself.
  *   - `record` is the write-back half: once the skill's MCP calls resolve,
  *     it hands the returned `pin_id`/`memory_id` back here to persist into
- *     the same ledger item (`ledger.mjs`'s `recordMemMesh()`).
+ *     the same ledger item (`ledger.mjs`'s `recordMemMesh()`). After a memory
+ *     id it prints the `pin_add` arguments, which name that memory id.
  * See `xm/lib/x-inbox/toss.mjs`'s header for the full rationale (an earlier
  * version of this file called the global fetch API against mem-mesh directly
  * over HTTP; that premise was live-tested and found false — no local
@@ -38,11 +43,15 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
-import { toss, describeCapture } from './x-inbox/toss.mjs';
+import { toss, describeCapture, pendingDelivery } from './x-inbox/toss.mjs';
+import { loadRegistry } from './x-projects-registry.mjs';
 import {
-  list as listLedger, take, InboxItemNotFoundError,
+  buildStatePinAdd, sharedStateFor, applyRemoteStates, pinsFromResponse, remoteStatus, machineName,
+} from './x-inbox/state.mjs';
+import {
+  list as listLedger, take, InboxItemNotFoundError, InboxClaimedError,
   materializeMemory, selectTossMemory, InboxMaterializationError,
   pinInventory, INVENTORY_ACTIONS,
 } from './x-inbox/inbox.mjs';
@@ -59,7 +68,7 @@ const KNOWN_FLAGS = new Set([
   '--command', '--output', '--output-file', '--fix', '--why', '--to-files',
   '--from-commit', '--pin-id', '--memory-id', '--scope', '--json', '--help',
   '--content', '--content-file', '--pins', '--pins-file', '--partial',
-  '--summary', '--verification', '--receipt-memory-id', '--search-file', '--toss-id',
+  '--summary', '--verification', '--receipt-memory-id', '--search-file', '--toss-id', '--all', '--remote', '--force', '--session-hook',
 ]);
 
 /**
@@ -102,7 +111,7 @@ function outboxDirFor(cwd) {
 
 function tossUsage() {
   return 'Usage: xm toss <project> "<title>" --command <cmd> --output <text> --fix <text> '
-    + '[--why <text>] [--output-file <path>] [--to-files a,b,c] [--from-commit <hash>] [--json]\n';
+    + '[--why <text>] [--output-file <path>] [--to-files a,b,c] [--from-commit <hash>] [--remote] [--json]\n';
 }
 
 async function tossCmd(args) {
@@ -162,6 +171,7 @@ async function tossCmd(args) {
       ...(typeof fromCommitFlag === 'string' ? { from_commit: fromCommitFlag } : {}),
     },
     fixDirection,
+    remote: hasFlag(args, '--remote'),
   });
 
   if (!result.ok) {
@@ -177,23 +187,175 @@ async function tossCmd(args) {
   }
 
   if (json) {
-    // This IS the transport hand-off: the skill reads `mcp_calls` and passes
-    // `mcp_calls.pin_add` / `mcp_calls.add` verbatim as arguments to
-    // `mcp__mem-mesh__pin_add` / `mcp__mem-mesh__add`, then reports the
-    // returned ids back via `xm inbox record`.
+    // This IS the transport hand-off, in two steps: the skill passes
+    // `mcp_calls.add` verbatim to `mcp__mem-mesh__add`, then records the
+    // returned memory id with `xm inbox record`, whose output carries the
+    // `pin_add` call. The pin is built second because it names the memory id.
     process.stdout.write(`${JSON.stringify({
       ok: true,
       outbox_path: result.outboxPath,
       item_id: result.item.id,
       mem_mesh_project_id: result.memMeshProjectId,
-      mcp_calls: result.payload,
+      mcp_calls: { add: result.payload.add },
     }, null, 2)}\n`);
     return 0;
   }
 
   process.stdout.write(`${describeCapture(result)}\n`);
   process.stdout.write(`item id: ${result.item.id}\n`);
-  process.stdout.write('Re-run with --json to get the MCP call payload for pin_add/add.\n');
+  process.stdout.write('Re-run with --json to get the MCP call payload for add.\n');
+  return 0;
+}
+
+/**
+ * Outbox items whose mem-mesh delivery never completed. `--all` also scans
+ * every registered project, because a toss is recorded in whichever project
+ * the sending session ran in. Read-only: the skill resends with the printed
+ * `mcp_calls` and records ids from `project_path`, the outbox owner.
+ */
+async function pendingCmd(args) {
+  const json = hasFlag(args, '--json');
+  const roots = scanRoots(args);
+
+  const items = [];
+  for (const root of roots) {
+    for (const item of readLedger(outboxDirFor(root))) {
+      const pending = pendingDelivery(item);
+      if (pending) items.push({ project_path: root, ...pending });
+    }
+  }
+
+  if (hasFlag(args, '--session-hook')) {
+    // SessionStart context: silent unless something can be resent. Items with
+    // no resolvable target need a person's decision, not a reminder per session.
+    const resendable = items.filter((item) => item.mcp_calls);
+    if (resendable.length > 0) {
+      process.stdout.write(`[xm toss] ${resendable.length} toss report(s) never reached the receiver's mem-mesh: `
+        + `${resendable.map((i) => i.id).join(', ')}. Run /xm:toss to resend, or \`xm inbox pending --all\` to list them.\n`);
+    }
+    return 0;
+  }
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, projects_scanned: roots.length, items }, null, 2)}\n`);
+    return 0;
+  }
+  if (items.length === 0) {
+    process.stdout.write(`No undelivered toss items (${roots.length} project(s) scanned).\n`);
+    return 0;
+  }
+  process.stdout.write(`📤 Undelivered toss items (${items.length})\n\n`);
+  for (const item of items) {
+    const state = item.error ? `error: ${item.error}` : `missing: ${item.missing.join(', ')}`;
+    process.stdout.write(`  ${item.id}  → ${item.to_project}  ${item.title}\n      ${item.project_path}  (${state})\n`);
+  }
+  process.stdout.write('\nRe-run with --json to get the MCP call payload for the missing calls.\n');
+  return 0;
+}
+
+function readPinsFile(args, cmd) {
+  const path = getFlag(args, '--pins-file');
+  if (typeof path !== 'string') {
+    process.stderr.write(`xm inbox ${cmd}: --pins-file <path> is required (pin_list output, one envelope or an array of them)\n`);
+    return { code: 2 };
+  }
+  try {
+    return { pins: pinsFromResponse(JSON.parse(readFileSync(path, 'utf8'))) };
+  } catch (err) {
+    process.stderr.write(`xm inbox ${cmd}: cannot read pins from ${path}: ${err.message}\n`);
+    return { code: 1 };
+  }
+}
+
+/**
+ * Record other machines' take/resolve/drop of local inbox items from their
+ * state pins (`pin_list(tags=["inbox-state", <toss id>])`). Disk-only.
+ */
+async function stateCmd(args) {
+  const { pins, code } = readPinsFile(args, 'state');
+  if (code !== undefined) return code;
+  const cwd = process.cwd();
+  const reports = applyRemoteStates(inboxDirFor(cwd), pins, { cwd });
+  if (hasFlag(args, '--json')) {
+    process.stdout.write(`${JSON.stringify({ ok: true, machine: machineName(), items: reports }, null, 2)}\n`);
+    return 0;
+  }
+  if (reports.length === 0) process.stdout.write('No state pins for any inbox item.\n');
+  for (const r of reports) {
+    const who = r.closed_by ? `by ${r.closed_by}` : `on ${r.hosts.join(', ')}`;
+    process.stdout.write(`  ${r.toss_id}  ${r.state} ${who}  (local: ${r.local_status ?? 'absent'})\n`);
+  }
+  return 0;
+}
+
+/**
+ * Sender-side status of one toss, read from the target's pins tagged with
+ * the toss id. Needs no outbox, so it works on any machine.
+ */
+async function remoteStatusCmd(args) {
+  const tossId = args[0];
+  if (!nonEmptyStr(tossId) || tossId.startsWith('--')) {
+    process.stderr.write('Usage: xm inbox remote-status <toss-id> --pins-file <path> [--json]\n');
+    return 2;
+  }
+  const { pins, code } = readPinsFile(args, 'remote-status');
+  if (code !== undefined) return code;
+  const status = remoteStatus(tossId, pins);
+  if (hasFlag(args, '--json')) {
+    process.stdout.write(`${JSON.stringify({ ok: true, ...status }, null, 2)}\n`);
+    return 0;
+  }
+  const who = status.closed_by ? ` by ${status.closed_by}` : status.taken_by.length ? ` on ${status.taken_by.join(', ')}` : '';
+  process.stdout.write(`${tossId}: ${status.state}${who}\n`);
+  return 0;
+}
+
+/** Project roots to scan: the cwd, plus every registered project with `--all`. */
+function scanRoots(args) {
+  const roots = [resolve(process.cwd())];
+  if (hasFlag(args, '--all')) {
+    for (const project of loadRegistry().projects) {
+      if (project.archived || typeof project.path !== 'string') continue;
+      const path = resolve(project.path);
+      if (!roots.includes(path)) roots.push(path);
+    }
+  }
+  return roots;
+}
+
+/** Every toss this machine sent, from the outboxes; delivered ones included. */
+async function sentCmd(args) {
+  const roots = scanRoots(args);
+  const items = [];
+  for (const root of roots) {
+    for (const item of readLedger(outboxDirFor(root))) {
+      items.push({
+        project_path: root,
+        id: item.id,
+        title: item.title,
+        to_project: item.to_project,
+        // remote-status needs the mem-mesh id; legacy items without it name only to_project.
+        mem_mesh_project_id: item.delivery_target_project ?? null,
+        status: item.status,
+        created_at: item.created_at,
+        delivered: Boolean(item.mem_mesh?.pin_id && item.mem_mesh?.memory_id),
+        receipt: item.receipt?.state ?? null,
+      });
+    }
+  }
+  items.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  if (hasFlag(args, '--json')) {
+    process.stdout.write(`${JSON.stringify({ ok: true, projects_scanned: roots.length, items }, null, 2)}\n`);
+    return 0;
+  }
+  if (items.length === 0) {
+    process.stdout.write(`No sent toss items (${roots.length} project(s) scanned).\n`);
+    return 0;
+  }
+  process.stdout.write(`📤 Sent (${items.length})\n\n`);
+  for (const item of items) {
+    const state = item.receipt ? `receipt: ${item.receipt}` : item.delivered ? 'delivered' : 'not delivered';
+    process.stdout.write(`  ${item.id}  → ${item.to_project}  [${state}]  ${item.title}\n`);
+  }
   return 0;
 }
 
@@ -229,7 +391,10 @@ async function listCmd(args) {
   process.stdout.write(`📥 Inbox (${items.length})\n\n`);
   for (const item of items) {
     const icon = STATUS_ICON[item.status] || '  ';
-    process.stdout.write(`  ${icon} ${item.id}  [${item.status}]  ${item.title}  (from ${item.from_project})\n`);
+    const remote = item.remote_state;
+    const elsewhere = remote?.closed_by ? `, ${remote.state} on ${remote.closed_by}`
+      : remote?.hosts?.length ? `, taken on ${remote.hosts.join(', ')}` : '';
+    process.stdout.write(`  ${icon} ${item.id}  [${item.status}${elsewhere}]  ${item.title}  (from ${item.from_project})\n`);
   }
   return 0;
 }
@@ -237,29 +402,52 @@ async function listCmd(args) {
 async function takeCmd(args) {
   const id = args[0];
   if (!nonEmptyStr(id)) {
-    process.stderr.write('Usage: xm inbox take <id>\n');
+    process.stderr.write('Usage: xm inbox take <id> [--force] [--json]\n');
     return 2;
   }
   const cwd = process.cwd();
   const dir = inboxDirFor(cwd);
+  const json = hasFlag(args, '--json');
   archiveExpired(dir, { cwd });
 
   try {
-    const item = take(dir, id, { cwd });
+    const item = take(dir, id, { cwd, force: hasFlag(args, '--force') });
+    const state = sharedStateFor(item.status);
+    // The state pin tells other machines this toss is taken; terminal items have theirs already.
+    const mcpCalls = state === 'taken' ? { state_pin_add: buildStatePinAdd(item, state, { now: item.updated_at }) } : undefined;
+    if (json) {
+      process.stdout.write(`${JSON.stringify({ ok: true, item, ...(mcpCalls ? { mcp_calls: mcpCalls } : {}) }, null, 2)}\n`);
+      return 0;
+    }
     process.stdout.write(`🔧 taken: ${item.id}  ${item.title}\n\n`);
     process.stdout.write(`from: ${item.from_project}\n`);
     if (item.why) process.stdout.write(`why: ${item.why}\n`);
     process.stdout.write(`\nrepro: ${item.repro.command}\n`);
     process.stdout.write(`${item.repro.output}${item.repro.truncated ? '\n...[truncated]' : ''}\n`);
     process.stdout.write(`\nfix direction: ${item.fix_direction}\n`);
+    if (mcpCalls) process.stdout.write('\nRe-run with --json to get the state pin call for other machines.\n');
     return 0;
   } catch (err) {
+    if (err instanceof InboxClaimedError) {
+      if (json) process.stdout.write(`${JSON.stringify({ ok: false, reason: 'claimed', message: err.message, remote_state: err.item?.remote_state ?? null }, null, 2)}\n`);
+      else process.stderr.write(`xm inbox take: ${err.message}\n`);
+      return 1;
+    }
     if (err instanceof InboxItemNotFoundError) {
       process.stderr.write(`xm inbox take: ${err.message}\n`);
       return 1;
     }
     throw err;
   }
+}
+
+/** The receipt calls plus the state pin that tells other machines the toss is closed. */
+function terminalCalls(item, receipt) {
+  return {
+    ...buildReceiptPayload(receipt, { pinId: item.mem_mesh?.pin_id }),
+    // The transition time, not now, so a repeated resolve prints the same call.
+    state_pin_add: buildStatePinAdd(item, sharedStateFor(item.status), { now: item.resolved_at ?? item.updated_at }),
+  };
 }
 
 async function resolveCmd(args) {
@@ -278,8 +466,7 @@ async function resolveCmd(args) {
       cwd, summary: getFlag(args, '--summary') || '', verification: getFlag(args, '--verification') || '',
     });
     const { item: withReceipt, receipt } = result;
-    const payload = buildReceiptPayload(receipt, { pinId: withReceipt.mem_mesh?.pin_id });
-    if (json) process.stdout.write(`${JSON.stringify({ ok: true, item: withReceipt, mcp_calls: payload }, null, 2)}\n`);
+    if (json) process.stdout.write(`${JSON.stringify({ ok: true, item: withReceipt, mcp_calls: terminalCalls(withReceipt, receipt) }, null, 2)}\n`);
     else process.stdout.write(`✅ resolved: ${withReceipt.id}  ${withReceipt.title}\n`);
     return 0;
   } catch (err) {
@@ -306,7 +493,7 @@ async function dropCmd(args) {
       cwd, summary: getFlag(args, '--summary') || '', verification: getFlag(args, '--verification') || '',
     });
     const { item: withReceipt, receipt } = result;
-    if (hasFlag(args, '--json')) process.stdout.write(`${JSON.stringify({ ok: true, item: withReceipt, mcp_calls: buildReceiptPayload(receipt, { pinId: withReceipt.mem_mesh?.pin_id }) }, null, 2)}\n`);
+    if (hasFlag(args, '--json')) process.stdout.write(`${JSON.stringify({ ok: true, item: withReceipt, mcp_calls: terminalCalls(withReceipt, receipt) }, null, 2)}\n`);
     else process.stdout.write(`🗑 dropped: ${withReceipt.id}  ${withReceipt.title}\n`);
     return 0;
   } catch (err) {
@@ -337,8 +524,11 @@ async function receiptCmd(args) {
       // Same two calls the original terminal transition emitted: a retry
       // re-sends the receipt, and the delivery pin is still open if the
       // first attempt died before completing it.
-      const pinId = readLedger(inboxDirFor(cwd)).find((entry) => entry.id === id)?.mem_mesh?.pin_id;
-      process.stdout.write(`${JSON.stringify({ ok: true, mcp_calls: buildReceiptPayload(receipt, { pinId }) }, null, 2)}\n`);
+      const item = readLedger(inboxDirFor(cwd)).find((entry) => entry.id === id);
+      const calls = item && (item.status === 'resolved' || item.status === 'dismissed')
+        ? terminalCalls(item, receipt)
+        : buildReceiptPayload(receipt, { pinId: item?.mem_mesh?.pin_id });
+      process.stdout.write(`${JSON.stringify({ ok: true, mcp_calls: calls }, null, 2)}\n`);
       return 0;
     }
     if (action === 'record') {
@@ -366,7 +556,7 @@ async function receiptCmd(args) {
 }
 
 function recordUsage() {
-  return 'Usage: xm inbox record <id> --pin-id <id> [--memory-id <id>] [--scope outbox|inbox] [--json]\n';
+  return 'Usage: xm inbox record <id> [--pin-id <id>] [--memory-id <id> | --search-file <path>] [--scope outbox|inbox] [--json]\n';
 }
 
 /**
@@ -389,10 +579,34 @@ async function recordCmd(args) {
   }
 
   const pinId = getFlag(args, '--pin-id');
-  const memoryId = getFlag(args, '--memory-id');
+  let memoryId = getFlag(args, '--memory-id');
+  const searchFile = getFlag(args, '--search-file');
   const scopeFlag = getFlag(args, '--scope');
   const json = hasFlag(args, '--json');
   const scope = typeof scopeFlag === 'string' ? scopeFlag : 'outbox';
+
+  if (searchFile !== null) {
+    if (typeof searchFile !== 'string' || nonEmptyStr(memoryId)) {
+      process.stderr.write('xm inbox record: --search-file <path> takes a mem-mesh response and cannot be combined with --memory-id\n');
+      return 2;
+    }
+    let raw;
+    try {
+      raw = readFileSync(searchFile, 'utf8');
+    } catch (err) {
+      process.stderr.write(`xm inbox record: failed to read --search-file ${searchFile}: ${err.message}\n`);
+      return 1;
+    }
+    try {
+      memoryId = selectTossMemory(raw, id).memoryId;
+    } catch (err) {
+      if (!(err instanceof InboxMaterializationError)) throw err;
+      // Only `no_match` means the body is absent; the skill calls `add` on nothing else.
+      if (json) process.stdout.write(`${JSON.stringify({ ok: false, reason: err.code, message: err.message }, null, 2)}\n`);
+      else process.stderr.write(`xm inbox record: ${err.message}\n`);
+      return 1;
+    }
+  }
 
   if (scope !== 'outbox' && scope !== 'inbox') {
     process.stderr.write(`xm inbox record: --scope must be "outbox" or "inbox" (got ${JSON.stringify(scopeFlag)})\n`);
@@ -413,10 +627,16 @@ async function recordCmd(args) {
 
   try {
     const item = recordMemMesh(dir, id, patch, { cwd });
+    // The sender's next transport step: after `add`, this is the `pin_add`
+    // call that names the recorded memory id.
+    const next = scope === 'outbox' ? pendingDelivery(item) : null;
     if (json) {
-      process.stdout.write(`${JSON.stringify({ ok: true, item }, null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify({
+        ok: true, item, ...(next?.mcp_calls ? { mcp_calls: next.mcp_calls } : {}),
+      }, null, 2)}\n`);
     } else {
       process.stdout.write(`recorded: ${item.id}  mem_mesh=${JSON.stringify(item.mem_mesh)}\n`);
+      if (next?.mcp_calls) process.stdout.write(`next: ${Object.keys(next.mcp_calls).join(', ')} (re-run with --json for the payload)\n`);
     }
     return 0;
   } catch (err) {
@@ -607,17 +827,23 @@ function helpCmd() {
 
 Usage:
   xm toss <project> "<title>" --command <cmd> --output <text> --fix <text>
-          [--why <text>] [--output-file <path>] [--to-files a,b,c] [--from-commit <hash>] [--json]
+          [--why <text>] [--output-file <path>] [--to-files a,b,c] [--from-commit <hash>] [--remote] [--json]
+          --remote: <project> is a mem-mesh project id with no checkout on this machine
   xm inbox list [--json]
   xm inbox take <id>
   xm inbox resolve <id> --summary <text> --verification <text> [--json]   # alias: done
   xm inbox drop <id> --summary <text> [--json]
-  xm inbox record <id> --pin-id <id> [--memory-id <id>] [--scope outbox|inbox] [--json]
+  xm inbox record <id> [--pin-id <id>] [--memory-id <id> | --search-file <path>] [--scope outbox|inbox] [--json]
   xm inbox materialize --content <memory-json> | --content-file <path>
                        | --search-file <path> --toss-id <id>
                        [--memory-id <id>] [--pin-id <id>] [--json]
   xm inbox reconcile --pins <pin_list-json> | --pins-file <path> [--partial] [--json]
   xm inbox receipt <status|retry|record|materialize> <toss-id> [...]
+  xm inbox pending [--all] [--json]   # outbox items not yet delivered to mem-mesh
+  xm inbox sent [--all] [--json]      # every toss sent from these outboxes
+  xm inbox take <id> [--force] [--json]
+  xm inbox state --pins-file <path> [--json]   # other machines' take/resolve/drop
+  xm inbox remote-status <toss-id> --pins-file <path> [--json]   # sender view, any machine
 
 This CLI never calls mem-mesh itself — \`toss --json\` prints the MCP call
 arguments for the skill to use, and \`record\` writes the resulting ids back.
@@ -639,6 +865,10 @@ switch (sub) {
   case 'materialize': code = await materializeCmd(rest); break;
   case 'reconcile': code = await reconcileCmd(rest); break;
   case 'receipt': code = await receiptCmd(rest); break;
+  case 'pending': code = await pendingCmd(rest); break;
+  case 'sent': code = await sentCmd(rest); break;
+  case 'state': code = await stateCmd(rest); break;
+  case 'remote-status': code = await remoteStatusCmd(rest); break;
   case 'help': case '--help': case '-h': code = helpCmd(); break;
   default:
     process.stderr.write(`Unknown subcommand: ${sub}\nRun: xm inbox help\n`);

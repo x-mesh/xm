@@ -51,6 +51,11 @@ plus `xm inbox record --scope inbox` — see step 5 below.
 
 ## Core Process
 
+0. **Check this machine's undelivered tosses first.** Run `xm inbox pending --all --json`.
+   If any item has `mcp_calls`, tell the user how many tosses from this machine never
+   reached their receiver, and offer to resend them with `/xm:toss`. Do not resend them
+   from this skill. Items with only an `error` need the user to pick a target; list them.
+
 1. **먼저 mem-mesh에서 수신 항목을 materialize합니다.** `search`에는 현재 `tags`
    필터가 없으므로 `query="inbox"` 같은 넓은 검색으로 수신함을 판단하면 안 됩니다.
    `pin_list`에서 `status`를 생략하면 모든 상태를 반환한다고 가정하지 마십시오.
@@ -75,25 +80,52 @@ plus `xm inbox record --scope inbox` — see step 5 below.
      발신 측에 재전달을 요청합니다.
    - `none` — 할 일 없음.
 
+   **Before `reconcile`, read what other machines did with these tosses.** For every toss
+   id in the merged pin list and every local item that is not terminal, call
+   `mcp__mem-mesh__pin_list(project_id=<id>, tags=["inbox-state", <toss id>],
+   status=<s>, limit=10)` for `in_progress` and `completed`. Write all the responses to one
+   file as a JSON array, then run:
+   ```bash
+   xm inbox state --pins-file <path> --json
+   ```
+   It records another machine's take, resolve, or drop on the local item. `reconcile` then
+   reports an item closed elsewhere as `none` (`closed_elsewhere`) instead of `renotify`.
+   If any of these calls fails, add `--partial` to `reconcile`, so a pin that another
+   machine completed is not re-created. After `materialize`, run `xm inbox state` again
+   with the same file, so new local items get their state too.
+
    세 호출 중 하나라도 `count == limit`이면 목록이 잘렸을 수 있으므로 `--partial`을
    붙입니다. 그러면 "목록에 없음"을 pin이 죽었다는 증거로 쓰지 않아 잘못된 재알림을
    막습니다. 세 결과를 합치지 않았거나 상태 하나라도 조회하지 못했을 때도
    `--partial`을 붙입니다.
 
-   새 toss pin의 `content`는 `<toss id> — <title>` 형식입니다. `materialize` 대상의 toss id로
-   `mcp__mem-mesh__search(query=<toss id>, project_id=<현재 프로젝트의 mem-mesh id>,
-   limit=10)`을 호출합니다. **검색 응답 전체를 받은 그대로 파일에 쓰고
-   `--search-file`로 넘깁니다.** CLI가 `results`에서 본문 `id`가 toss id와 같은 memory를
-   골라 그 memory id까지 기록합니다. `content` 필드만 잘라 내거나 이스케이프를 직접 풀지
-   마십시오 — 검색 응답 안의 본문은 문자열로 한 번 더 감싸져 있어, 손으로 옮기면
-   `{\"id\":...}` 형태가 그대로 남아 파싱에 실패하거나 repro가 조용히 손상됩니다.
+   **Fetch each `materialize` body by memory id when the report has one.** A new pin's
+   `content` is `<toss id> — <title> · memory <memory id>`, and `reconcile` reports that id
+   as `memory_id`. Never decide from a default `search`: it returns `title`/`abstract`
+   summaries without the body, and conversation memories that quote the toss id rank
+   above it. That is how `toss-20261209-ed751aa5` was refused while its body was stored.
+   - With `memory_id`: call `mcp__mem-mesh__context(memory_id=<memory_id>, depth=1,
+     read_view="raw", response_format="full")`. If the memory is not found, or the CLI
+     refuses the response, use the search below instead.
+   - Without `memory_id` (an older pin): call `mcp__mem-mesh__search(query=<toss id>,
+     project_id=<this project's mem-mesh id>, limit=20, read_view="raw",
+     response_format="full")`.
+
+   Write the whole response to a file and pass it with `--search-file`. The flag accepts
+   `search` and `context` responses. The CLI picks the memory whose body has `id` equal to
+   the toss id and records that memory id. Do not cut out the `content` field or decode
+   escapes by hand: the body is a JSON string inside the response, and a hand copy keeps
+   `{\"id\":...}` escapes that break parsing or silently corrupt the repro.
    ```bash
-   # search 응답 JSON 전체를 파일에 기록한 뒤
    xm inbox materialize --search-file <path> --toss-id <toss id> --pin-id <pin id> --json
    ```
-   일치하는 본문이 없거나 서로 다른 본문이 같은 toss id를 가지면 거부되고 아무것도
-   기록되지 않습니다. 본문 JSON만 손에 있을 때는 `--content-file <path>`(또는 인라인
-   `--content <json>`)도 동작합니다.
+   A refusal that says no memory carries `content` means the request asked for summaries:
+   repeat it with `read_view="raw"` and `response_format="full"`. The CLI refuses and
+   writes nothing when no body matches or two different bodies share the toss id. With
+   only the body JSON in hand, `--content-file <path>` (or inline `--content <json>`) works.
+   When the body still cannot be fetched, report the toss id, pin id, and the refusal, and
+   ask the sender to resend with `/xm:toss`. Never read the sender's outbox file: it exists
+   only on the sending machine, and the receiver may run on another one.
    기존 pin처럼 toss id가 없는 항목은 title 또는 일반어로 추측 검색하지 않습니다. pin id와
    title을 보여 주고 발신 측에 재전달을 요청합니다. 이 CLI는 네트워크를 호출하지 않고
    **현재 cwd의** `.xm/inbox/<id>.json`에만 기록합니다. 따라서 materialize 명령은 반드시
@@ -106,10 +138,16 @@ plus `xm inbox record --scope inbox` — see step 5 below.
 3. **Address items by `id` only**, never by a remembered list position — re-run `list`
    if unsure, since the sort order and the opportunistic archive sweep can shift between
    calls.
-4. **`xm inbox take <id>`** when starting work on one: relay the full returned body
-   (why / repro command+output / fix direction) to the user, or use it directly as the
-   starting point for a fix — don't re-derive it from scratch. `take` writes
-   `status: "in_progress"`; it never claims completion.
+4. **`xm inbox take <id> --json`** when starting work on one: relay the full returned
+   `item` (why / repro command+output / fix direction) to the user, or use it directly as
+   the starting point for a fix — don't re-derive it from scratch. `take` writes
+   `status: "in_progress"`; it never claims completion. Then tell other machines: call
+   `mcp__mem-mesh__pin_add` with `mcp_calls.state_pin_add` verbatim, and call
+   `mcp__mem-mesh__pin_complete` with the returned pin id, so the state pin does not count
+   as open work. When `take` refuses with `reason: "claimed"`, show the message (which
+   machine took or closed it) to the user. Add `--force` only when the user says that
+   machine abandoned the work. Claims are advisory: two machines that take the same toss
+   at the same moment both succeed.
 5. **`xm inbox resolve <id> --summary "..." --verification "..." --json`** only after the implementation and relevant verification
    have completed. `done` is an alias. Both flags are **required** and the command
    refuses the transition without them — a receipt is the only thing the sender ever
@@ -124,6 +162,10 @@ plus `xm inbox record --scope inbox` — see step 5 below.
    - If `mcp_calls.pin_complete` is present, call `mcp__mem-mesh__pin_complete` with it.
      The delivery pin otherwise stays `in_progress` forever and every later session
      start announces a report that is already closed.
+   - Call `mcp__mem-mesh__pin_add` with `mcp_calls.state_pin_add`, then
+     `mcp__mem-mesh__pin_complete` with the returned pin id. Without this state pin,
+     another machine that holds the same item reads the completed delivery pin as dead
+     and re-creates it.
 
    If MCP delivery fails or is unavailable, the terminal receipt remains locally `pending`;
    do not claim the sender was notified. Use `xm inbox receipt retry <id> --json` in a
@@ -132,7 +174,7 @@ plus `xm inbox record --scope inbox` — see step 5 below.
 6. **`xm inbox drop <id> --summary "..." --json`** when it doesn't need action.
    `--summary` is required — say why this project is not acting on the report — but
    verification is not, since nothing was fixed. It follows the same receipt-delivery
-   and `pin_complete` process as resolve. If it's ambiguous whether an
+   `pin_complete`, and state pin process as resolve. If it's ambiguous whether an
    item is relevant, confirm with the user before dropping — treat the drop as final in
    conversation even though dismissed items remain recoverable in the archive on disk.
 7. **Re-notify a dead pin yourself, when relevant.** For any `delivered`/`in_progress`
@@ -141,8 +183,9 @@ plus `xm inbox record --scope inbox` — see step 5 below.
    - Call `mcp__mem-mesh__pin_get(pin_id)` yourself.
    - If it comes back not-found, OR `status: "completed"` (mem-mesh's 7-day auto-close —
      never a real user action on a delivery pin), the pin is dead: call
-     `mcp__mem-mesh__pin_add(content="<item id> — <item title>", project_id=<this project's mem-mesh id>,
-     tags=["inbox"])` to recreate it, then persist the new id:
+     `mcp__mem-mesh__pin_add(content="<item id> — <item title> · memory <mem_mesh.memory_id>",
+     project_id=<this project's mem-mesh id>, tags=["inbox", <item id>])` to recreate it (omit the
+     ` · memory …` suffix only when the item has no `memory_id`), then persist the new id:
      ```bash
      xm inbox record <id> --pin-id <new pin id> --scope inbox --json
      ```
@@ -159,11 +202,13 @@ plus `xm inbox record --scope inbox` — see step 5 below.
 |--------|---------|
 | "I'll remember item #2 from the last list and take() it later." | Lists are re-sorted (unresolved-first) and re-swept (archive) on every call — position 2 can point at a different item next time. Always address by `id`. |
 | "Inbox is empty, something's broken." | An empty inbox is a normal, valid state — say so; don't assume the CLI or mem-mesh is malfunctioning. |
-| "`search(query=\"inbox\")`가 비었으니 새 수신함도 비었다." | `search`는 `tags` 필터가 없고 넓은 질의는 랭킹에서 밀린다. 먼저 `pin_list(tags=[\"inbox\"], limit=10)`으로 알림을 찾고 toss id로 정확히 검색한다. |
+| "`search(query=\"inbox\")` came back empty, so the inbox is empty." | `search` has no `tags` filter, and a broad query ranks poorly. List delivery pins with `pin_list(tags=[\"inbox\"], status=...)` first, then fetch each body by the pin's `memory_id`. |
 | "`pin_list(tags=[\"inbox\"])` 한 번이면 모든 상태가 나온다." | `status` 생략 시 서버 기본 상태만 반환될 수 있다. `open`, `in_progress`, `completed`를 각각 조회해 합쳐야 신규 delivery pin을 놓치지 않는다. |
 | "I compared the pin list against `list`'s output by eye — same count, so nothing is missing." | Counting agrees even when a pin points at an id the ledger never had. `reconcile` diffs both directions by id; eyeballing missed exactly this for five days (`toss-20260721-666aa5a0`, taken 07-21, local file gone by 07-26, pin still `in_progress`). Run the command. |
 | "list didn't print anything about pins, so they must all still be fine." | `list` never checks pin state (t11 — no network in the CLI). Silence from `list` says nothing about pin health; you have to actually call `pin_get` yourself to know. |
 | "The memory body is short enough — I'll just paste it into `--content '...'`." | Bodies embed a repro command and its captured output, both of which routinely contain quotes, backslashes and newlines. Re-quoting them by hand corrupts the repro with no error — nothing validates the repro against its source. Write the whole search response to a file and use `--search-file --toss-id`. |
+| "The search found nothing with that body id, so the sender never delivered it." | A default `search` returns summaries without `content`, and the CLI says so. Fetch by the pin's `memory_id` with `context`, or search with `read_view="raw"` and `response_format="full"`. |
+| "I'll read the sender's `.xm/outbox` file, it has the same body." | That file is on the sending machine only. Fetch from mem-mesh, or ask the sender to resend. |
 | "I'll copy just the `content` field out of the search result and decode it myself." | Inside the search response the body is a JSON string, so a hand copy keeps the outer escapes (`{\"id\":...}`) and fails to parse — this is how astar's first materialize of `toss-20261118-50dd3e62` failed. Pass the whole response with `--search-file`. |
 | "take() gave me the item, I'll now `later promote` it to keep the body." | `later promote` has no field for why/repro/fix_direction — the body does not survive that trip. Use the returned item content directly instead. |
 | "The fix is obvious, I'll put 'fixed' in --verification and move on." | `--verification` is the sender's only evidence that this project checked anything. A restatement of the summary is what let 5 x-kit items sit marked done while only 2 were actually fixed. Name the command you ran and its result, or the file:line you confirmed. |
@@ -178,9 +223,11 @@ plus `xm inbox record --scope inbox` — see step 5 below.
 
 - You referenced an inbox item by list position instead of `id`.
 - You decided what to materialize or renotify by reading the pin list yourself instead of running `xm inbox reconcile`.
-- You used a generic memory search instead of an inbox pin's toss id to materialize a delivery.
+- You searched by title or generic words instead of fetching the body by the pin's `memory_id` (or, for an older pin, by its toss id with `read_view="raw"` and `response_format="full"`).
 - You dropped an item without the user's confirmation when its relevance was unclear.
 - You called `resolve` before implementation and verification completed.
+- You skipped the `state_pin_add` call after `take`, `resolve`, or `drop`.
+- You passed `--force` to `take` without the user saying the other machine abandoned the work.
 - You passed a `--verification` that restates the summary instead of naming a check you ran.
 - You delivered a terminal receipt but skipped the `mcp_calls.pin_complete` call it returned.
 - You treated a terminal local state as proof that the sender received its receipt.

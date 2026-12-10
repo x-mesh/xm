@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1796698099982,
+  "generatedAt": 1796862613981,
   "version": 3,
   "skills": [
     {
@@ -114,8 +114,8 @@
     },
     {
       "plugin": "inbox",
-      "sha256": "5f65ad82c795134a0bc50dcc9fd9f337d96ba6296f199cfea16b8a6120f3e5d8",
-      "bytes": 16905,
+      "sha256": "73460472f01da6b87e97c452fa6aa9505c3ecddb8bef200565d626540ad61455",
+      "bytes": 20564,
       "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "referenceFiles": 0,
       "referenceBytes": 0,
@@ -312,8 +312,8 @@
     },
     {
       "plugin": "toss",
-      "sha256": "f6b773fa03badb4e23808b28fcf04f7c3157466751515656e8bfb00e56e5ad30",
-      "bytes": 12767,
+      "sha256": "9b311031062a2b3c80f93f11837f67b6213c2443bedcce27b501a90ba3e6f01c",
+      "bytes": 18431,
       "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "referenceFiles": 0,
       "referenceBytes": 0,

@@ -13,11 +13,11 @@ files the report directly into B without switching sessions or directories. It:
 1. Captures the repro command + its actual output (redacted for secrets, tail-bounded)
 2. Writes a durable record into the SENDER's own `.xm/outbox/<id>.json` via the CLI —
    this succeeds even if step 3 never happens
-3. **You (the skill), not the CLI, deliver a pin + memory into the TARGET project's
-   mem-mesh space** by calling the `mcp__mem-mesh__pin_add` / `mcp__mem-mesh__add` tools
-   directly, using the exact arguments the CLI printed in step 2
-4. You record the returned `pin_id`/`memory_id` back into the same outbox item via
-   `xm inbox record`
+3. **You (the skill), not the CLI, deliver a memory and then a pin into the TARGET
+   project's mem-mesh space** by calling `mcp__mem-mesh__add` with the arguments the CLI
+   printed in step 2, and then `mcp__mem-mesh__pin_add` with the arguments that
+   `xm inbox record --memory-id` prints
+4. You record each returned id back into the same outbox item via `xm inbox record`
 
 Toss never touches the target project's `.xm/` directly (ownership invariant) — only its
 own outbox. **The CLI itself makes zero network calls** — it has no MCP session and no
@@ -34,8 +34,9 @@ Code or Codex with live mem-mesh MCP tools and makes the calls itself.
 ## Do NOT Use When
 
 - The bug is in THIS project — just fix it, or file it with `/xm:later` instead.
-- The target isn't a registered x-kit project (`xm project list`) — register it first
-  (`xm project add <path>`); toss refuses to guess an unregistered name.
+- The target isn't a registered x-kit project (`xm project list`) and has no mem-mesh
+  space either. Toss refuses to guess an unregistered name. A project checked out only on
+  another machine is addressed with `--remote` (see Core Process step 1).
 - You don't have a concrete repro command + actually-captured output yet — get that
   first. Toss refuses a "be careful"-level report with no repro/fix direction.
 
@@ -56,6 +57,11 @@ Code or Codex with live mem-mesh MCP tools and makes the calls itself.
 1. **Confirm the target is registered.** If unsure, run `xm project list` first (or let
    the CLI's own `resolveTarget()` reject an unregistered/ambiguous name) — never guess
    a project id that "looks close enough."
+   When the project is checked out only on another machine, use its exact mem-mesh project
+   id with `--remote`. Before that, confirm the space exists:
+   `mcp__mem-mesh__search(query="", project_id=<id>, limit=1, response_format="minimal")`
+   must return at least one result. An empty result means a wrong id or an unused space:
+   ask the user for the id. Never use `--remote` to bypass an `ambiguous` result.
 2. **Gather the four required pieces** before calling `xm toss`:
 
    | Flag | Content |
@@ -70,28 +76,34 @@ Code or Codex with live mem-mesh MCP tools and makes the calls itself.
 
 3. **Capture + write the local record, with `--json`:**
    ```bash
-   xm toss <project> "<title>" --command "<cmd>" --output "<captured text>" --fix "<fix direction>" [--why "<text>"] [--to-files a.js,b.js] --json
+   xm toss <project> "<title>" --command "<cmd>" --output "<captured text>" --fix "<fix direction>" [--why "<text>"] [--to-files a.js,b.js] [--remote] --json
    ```
    On success this ONLY writes `.xm/outbox/<id>.json` and prints
-   `{ ok, outbox_path, item_id, mem_mesh_project_id, mcp_calls: { pin_add, add } }`.
+   `{ ok, outbox_path, item_id, mem_mesh_project_id, mcp_calls: { add } }`.
    It has not delivered anything to mem-mesh yet — that is your next step.
 
-4. **Deliver it yourself, via MCP, using the printed arguments verbatim:**
-   - `mcp__mem-mesh__pin_add(**mcp_calls.pin_add)` → capture the returned pin id.
-   - `mcp__mem-mesh__add(**mcp_calls.add)` → capture the returned memory id.
-   - Do not alter `content`, `project_id`, or `tags` — they were built by the CLI from
-     the captured item and the resolved target identity; the target's `tags` MUST stay
-     `["inbox"]` so the receiving side (mem-mesh reading tags) recognizes it as a toss.
-   - `pin_add.content` deliberately starts with `<toss id> —`. The receiver uses that
-     exact id to find the durable JSON memory because mem-mesh `search` cannot filter
-     by tags. Preserve it verbatim.
+4. **Deliver it yourself, via MCP, in this order. The body goes first because the pin names it:**
+   1. `mcp__mem-mesh__add(**mcp_calls.add)` → capture the returned memory id.
+   2. Record it. The output carries the pin call:
+      ```bash
+      xm inbox record <item_id> --memory-id <returned memory id> --json
+      ```
+   3. `mcp__mem-mesh__pin_add(**mcp_calls.pin_add)` from that output → capture the pin id.
+   4. Record it: `xm inbox record <item_id> --pin-id <returned pin id> --json`.
 
-5. **Record what happened back into the ledger:**
-   ```bash
-   xm inbox record <item_id> --pin-id <returned pin id> --memory-id <returned memory id> --json
-   ```
-   Run this even on a partial outcome (e.g. `pin_add` succeeded but `add` failed) —
-   pass whichever id(s) you actually got; the CLI merges, it doesn't require both.
+   - Do not alter `content`, `project_id`, or `tags`. The CLI built them from the captured
+     item and the resolved target identity. `tags` MUST stay `["inbox", <toss id>]`: the
+     receiver lists delivery pins with `pin_list(tags=["inbox"])`, and anyone reads one
+     toss's pins with `pin_list(tags=[<toss id>])`.
+   - `pin_add.content` is `<toss id> — <title> · memory <memory id>`. The receiver reads the
+     toss id from the start and fetches the body with `context(memory_id)` from the end.
+     mem-mesh `search` returns summaries without the body and ranks the body below
+     conversations that quote the toss id, so a pin without the memory id is hard to
+     materialize. Never call `pin_add` with a payload that lacks the memory id.
+
+5. **Record every id you got, even on a partial outcome.** If `add` failed, stop: no pin,
+   and the outbox item stays undelivered for a later resend. If `pin_add` failed after a
+   recorded `add`, the item stays pending with only `pin_add` missing.
 
 5a. **Optional live notice, only when the user requested it:** after both the pin and memory
    IDs have been recorded, use `/xm:relay sessions <project>` to find a recipient.
@@ -146,6 +158,58 @@ Code or Codex with live mem-mesh MCP tools and makes the calls itself.
    Replaying the same receipt is idempotent. Do not infer completion from `take`: only a
    materialized receiver terminal receipt closes the sender outbox lifecycle.
 
+## Check What Happened to a Toss
+
+This works on any machine, with or without the sender's outbox. It needs the toss id and
+the target's mem-mesh project id. `xm inbox sent --all --json` lists the tosses sent from
+this machine with both, and whether each was delivered.
+
+1. Call `mcp__mem-mesh__pin_list(project_id=<target id>, tags=[<toss id>], status=<s>,
+   limit=10)` for each of `open`, `in_progress`, and `completed`. Write the three responses
+   to one file as a JSON array.
+2. Run `xm inbox remote-status <toss id> --pins-file <path> --json`. It reports
+   `delivered`, `state` (`delivered`, `taken`, `resolved`, `dropped`, or `unknown`),
+   `taken_by`, and `closed_by` (machine names).
+3. `unknown` means no pin carries the toss id tag. Tosses delivered before the tag existed
+   report `unknown` even when they were delivered. Say that instead of reporting a loss.
+   Delivery pins do not name the sender, so pins cannot list "everything I sent" on
+   another machine. Use `xm inbox sent` on the sending machine for that.
+
+## Resend Undelivered Items
+
+An outbox item stays undelivered when step 4 never ran (no MCP tools, an MCP error, or a
+skipped step). The receiver reads only mem-mesh, so such an item is invisible to it until
+it is resent. Run this check at the start of every `/xm:toss`, and when the user asks to
+resend ("pending", "못 보낸 toss 다시 보내줘"):
+
+1. List undelivered items in every registered project:
+   ```bash
+   xm inbox pending --all --json
+   ```
+   Each entry has `project_path` (the outbox owner), `id`, `missing` (`pin_add`, `add`, or
+   both), and `mcp_calls` holding the next call only: `add` while the body is missing,
+   then `pin_add`. An entry with `error` and no `mcp_calls` has no resolvable target: show
+   the error and ask the user. Never pick a target for it.
+2. Run every `record` from the outbox owner's directory (`cd <project_path> && xm inbox
+   record ...`), because `record` writes only to the `.xm/outbox` of its cwd.
+3. When `add` is next, check whether a previous run stored the body without recording it.
+   Call `mcp__mem-mesh__search(query=<id>, project_id=<mem_mesh_project_id>, limit=20,
+   read_view="raw", response_format="full")`, write the whole response to a file, and run
+   `xm inbox record <id> --search-file <path> --json`. The CLI accepts only a memory whose
+   body parses with `id == <id>`. Conversation memories that quote the id never match. On
+   success it records that memory id and prints the `pin_add` call. Act on `reason`:
+   - `no_match`: the body is absent. Call `add` with `mcp_calls.add` and record the
+     returned id with `--memory-id`.
+   - `no_content`: the search returned summaries. Repeat it with `read_view="raw"` and
+     `response_format="full"`. Never call `add` on this reason.
+   - `conflict` or any other reason: stop and show the message to the user. Never call
+     `add`, because a second body would be stored.
+4. When `pin_add` is next, call `mcp__mem-mesh__pin_list(project_id=<mem_mesh_project_id>,
+   tags=["inbox"], status=<s>, limit=10)` for each of `open`, `in_progress`, and
+   `completed`. A pin whose `content` starts with `<id> —` already exists: record its id
+   with `--pin-id`. Otherwise call `pin_add` with the printed arguments and record the id.
+5. Report each item as resent, already present, or still undelivered with the reason.
+
 ## Common Rationalizations
 
 | Excuse | Reality |
@@ -157,21 +221,29 @@ Code or Codex with live mem-mesh MCP tools and makes the calls itself.
 | "I'll write --fix \"investigate further\"." | `fixDirection` must be a concrete direction; a vague placeholder defeats the "earn the send" bar the tool enforces. |
 | "I'll paste the output back to the user as if it were the full raw capture." | The CLI redacts secrets and truncates to the last 2000 chars before storing — say that happened, don't claim it's the untouched original. |
 | "No target given, I'll toss to the first project in the list." | An empty/missing `<project>` or `<title>` is refused outright (usage error) — never default to guessing a target. |
-| "I'll tweak `mcp_calls.pin_add.tags` before calling MCP, the value looks arbitrary." | It's `["inbox"]` on purpose — the receiving side's re-notification logic and mem-mesh's own tag reading depend on this exact value. Pass it through unchanged. |
+| "I'll tweak `mcp_calls.pin_add.tags` before calling MCP, the value looks arbitrary." | It's `["inbox", <toss id>]` on purpose: the receiver lists `inbox` pins, and `remote-status` finds a toss by its id tag. Pass it through unchanged. |
+| "`remote-status` says `unknown`, so the toss was lost." | Pins delivered before the toss id tag existed carry only `inbox`. Check `xm inbox sent` on the sending machine before calling it lost. |
+| "This pending item has no pin id recorded, so I'll just call pin_add again." | A previous run may have created the pin and skipped `record`. Check `pin_list` and `search` for the toss id first, or the receiver gets the same report twice. |
+| "The search result mentions the toss id, so that is the stored body." | Conversation memories quote the toss id and rank above the body. Only `xm inbox record --search-file` decides, by parsing the body's own `id`. |
+| "I'll send `pin_add` first, it is the notification the receiver sees." | The pin must name the memory id, which exists only after `add`. A pin without it sends the receiver to `search`, which failed for toss-20261209-ed751aa5. |
+| "I'll run `xm inbox record` from the current directory for a `--all` item." | `record` writes only to the cwd's `.xm/outbox`. Run it from the item's `project_path`, or it fails with an unknown id. |
 | "I called pin_add/add but skipped `xm inbox record` since the ids are in my chat output anyway." | The ledger file, not your chat transcript, is what the receiving side and future sessions read. Un-recorded ids are lost the moment this conversation ends. |
 
 ## Red Flags
 
 - You typed a project name without checking `xm project list` first.
+- You used `--remote` without confirming the mem-mesh space returns at least one memory.
 - You wrote `--output` from memory/description instead of an actual captured command run.
 - You told the user "delivered to mem-mesh" without actually having called `pin_add`/`add` yourself.
 - You called `pin_add`/`add` but never ran `xm inbox record` to persist the returned ids.
+- You called `pin_add` before `add`, or with a pin content that has no memory id.
 - You picked one candidate from an `ambiguous` result yourself instead of asking the user.
 - You had no MCP tools available and didn't tell the user delivery never happened.
+- You resent a pending item without first checking mem-mesh for a copy that already landed.
 
 ## Verification
 
-- `xm toss ... --json` was run and its `mcp_calls` payload was passed to `pin_add`/`add` unmodified (aside from filling in `content`/`project_id`/`tags` already provided).
+- `add` ran before `pin_add`, each with the CLI's payload unmodified, and the `pin_add` content ends with `· memory <memory id>`.
 - `xm inbox record` was run with whatever id(s) MCP actually returned, even on a partial outcome.
 - The reported outcome matches what actually happened: outbox path always shown; MCP delivery reported only if you actually made those calls, with their real result (success, partial, failed, or skipped because no MCP tools were available).
 - `--output` reflects real captured text, not a summary.
