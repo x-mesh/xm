@@ -18,7 +18,7 @@ description: Find local Claude sessions, running Codex sessions, or running AGY 
 
 <Do_Not_Use_When>
 - The content must survive until the receiver acts on it: file it with `/xm:toss` instead.
-- The recipient is a cloud, Remote Control, or other-machine session, or no session is running and one would have to be started.
+- A direct Claude, Codex, or AGY target is a cloud, Remote Control, or other-machine session, or no session is running. Use the mesh send mode below for an explicit remote mesh address.
 - The goal is to get another session to do something this session's permissions refused.
 </Do_Not_Use_When>
 
@@ -44,6 +44,18 @@ description: Find local Claude sessions, running Codex sessions, or running AGY 
 | `/xm:relay send <session> <message> [--provider claude\|codex\|agy]` | Send or queue the user's short message for one selected session |
 | `/xm:relay handoff <session> [topic] [--provider claude\|codex\|agy]` | Send or queue a concise current-work summary |
 | `xm relay chat [--project <id>]` in a terminal | Select a live recipient with ↑↓ and send a message or command request |
+
+## Mesh recipients
+
+Use `xm relay send --to mesh:HOST/AGENT --message-file PATH` for one explicit mesh recipient.
+For example, use `--to mesh:mac-sub2/finder` for the named agent on `mac-sub2`.
+Use a `tm-agent` build that supports `send --request-id`.
+Run the command in the recipient's team context.
+
+Relay passes the qualified address and request ID to `tm-agent send`.
+The result reports `submitted`, `delivered`, or `failed`.
+A timeout or unverified receipt leaves the outcome unknown.
+Mesh accepts message sends only and uses one explicit recipient per call.
 
 ## Interactive message sender
 
