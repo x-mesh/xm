@@ -1,6 +1,19 @@
 {
   "description": "x-build hooks",
-  "hooks": {},
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/lib/x-inbox-cli.mjs\" pending --all --session-hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "modules": [
     "./relay-chat/register.tsx"
   ]

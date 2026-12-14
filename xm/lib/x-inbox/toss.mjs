@@ -22,9 +22,10 @@
  *   - The fix: this module (and the CLI built on it) only ever touches the
  *     local outbox file. The SKILL that drives `/xm:toss` runs INSIDE Claude
  *     Code, so it already has a live, authenticated MCP session — it calls
- *     `mcp__mem-mesh__pin_add` / `mcp__mem-mesh__add` directly, using the
- *     `payload` this module builds (`buildMemMeshPayload()`) as the exact
- *     arguments. No URL, no token, ever appears in this file.
+ *     `mcp__mem-mesh__add` and then `mcp__mem-mesh__pin_add` directly, using
+ *     the `payload` this module builds (`buildMemMeshPayload()`) as the exact
+ *     arguments; the pin names the memory id `add` returned. No URL, no
+ *     token, ever appears in this file.
  *   - After the skill's MCP calls resolve, it writes the returned
  *     `pin_id`/`memory_id` back into the same outbox item via the CLI's
  *     `record` subcommand (`recordMemMesh()` in ledger.mjs) — the ledger
@@ -63,9 +64,20 @@ export const INBOX_PIN_TAG = 'inbox';
  * skill an exact query key instead of making it search generic words such as
  * "inbox" or a possibly non-unique title.
  */
-export function inboxPinContent(item) {
-  return `${item.id} — ${item.title}`;
+export function inboxPinContent(item, memoryId) {
+  const base = `${item.id} — ${item.title}`;
+  return typeof memoryId === 'string' && memoryId.length > 0 ? `${base}${PIN_MEMORY_MARKER}${memoryId}` : base;
 }
+
+/**
+ * Separator before the body's memory id at the end of a delivery pin.
+ * mem-mesh `search` returns summaries without `content` and ranks the body
+ * below conversation memories that quote the toss id, so the receiver could
+ * not find the body by search (toss-20261209-ed751aa5). With the id in the
+ * pin it fetches the body directly through `context(memory_id)`. The toss id
+ * stays at the start, so receivers that only read the prefix still work.
+ */
+export const PIN_MEMORY_MARKER = ' · memory ';
 
 /**
  * Default `pin_add` importance for a toss notification when the caller
@@ -262,21 +274,25 @@ export function captureTossItem(input) {
  * @param {object} item a ledger item from `captureTossItem()`
  * @param {string} memMeshProjectId the TARGET project's mem-mesh identity
  *   (from `resolveTarget()` — never the sender's own)
- * @param {{ importance?: number }} [opts]
+ * @param {{ importance?: number, memoryId?: string }} [opts] `memoryId` is
+ *   the id `add` returned; it goes into the pin so the receiver can fetch
+ *   the body directly. Send `add` first for that reason.
  * @returns {{
  *   pin_add: { content: string, project_id: string, tags: string[], importance: number },
  *   add: { content: string, project_id: string, category: string, tags: string[], anchors?: object },
  * }}
  */
 export function buildMemMeshPayload(item, memMeshProjectId, opts = {}) {
-  const { importance = DEFAULT_PIN_IMPORTANCE } = opts;
+  const { importance = DEFAULT_PIN_IMPORTANCE, memoryId } = opts;
   const transportItem = { ...item, to_project: memMeshProjectId };
 
   return {
     pin_add: {
-      content: inboxPinContent(item),
+      content: inboxPinContent(item, memoryId),
       project_id: memMeshProjectId,
-      tags: [INBOX_PIN_TAG],
+      // The toss id tag lets anyone list this toss's pins with one exact
+      // `pin_list(tags=[<toss id>])`, including its state pins (state.mjs).
+      tags: [INBOX_PIN_TAG, item.id],
       importance,
     },
     add: {
@@ -298,6 +314,7 @@ export function buildMemMeshPayload(item, memMeshProjectId, opts = {}) {
  *   1. capture (pure, validates + redacts + truncates) — rejects a bad
  *      capture before any target lookup or I/O
  *   2. resolveTarget() — the mandatory pre-flight gate (target.mjs); never
+ *      skipped except by `remote`, which addresses a mem-mesh id directly;
  *      proceeds on `ok:false`
  *   3. write the sender's own `.xm/outbox/<id>.json` (C2: own cwd only)
  *   4. build (not send) the mem-mesh MCP payload for the caller
@@ -327,6 +344,7 @@ export async function toss(params = {}) {
     id,
     createdAt,
     importance,
+    remote = false,
   } = params;
 
   let item;
@@ -350,7 +368,7 @@ export async function toss(params = {}) {
 
   let target;
   try {
-    target = resolveTarget(toProject);
+    target = remote ? remoteTarget(toProject) : resolveTarget(toProject);
   } catch (err) {
     // loadRegistry() throws on a corrupt/unreadable ~/.xm/projects.json. Left
     // unguarded this escaped as a raw rejection, breaking the documented
@@ -386,6 +404,87 @@ export async function toss(params = {}) {
     memMeshProjectId: target.memMeshProjectId,
     payload: buildMemMeshPayload(item, target.memMeshProjectId, { importance }),
   };
+}
+
+/** mem-mesh's own project id charset (its `project_id` schema pattern). */
+const MEM_MESH_PROJECT_ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+/**
+ * Address a target by its mem-mesh project id, for a project with no
+ * checkout on this machine. The local registry cannot vouch for such an id,
+ * so the skill confirms the mem-mesh space exists before using this; here
+ * only the id's form is checked.
+ */
+function remoteTarget(id) {
+  if (typeof id !== 'string' || !MEM_MESH_PROJECT_ID.test(id)) {
+    return {
+      ok: false,
+      reason: 'invalid_remote_id',
+      candidates: [],
+      message: `--remote takes a mem-mesh project id matching ${MEM_MESH_PROJECT_ID} (got ${JSON.stringify(id)})`,
+    };
+  }
+  return { ok: true, path: null, memMeshProjectId: id };
+}
+
+/** Outbox statuses that can still be waiting on transport. A taken or terminal item already reached the receiver. */
+const PENDING_STATUSES = new Set(['captured', 'delivered']);
+
+/**
+ * Decide whether an outbox item still needs mem-mesh delivery, and rebuild
+ * the MCP arguments for the missing half. Pure apart from the registry read
+ * in the legacy fallback below.
+ *
+ * `pin_add` and `add` are separate calls, so an item can be half-delivered:
+ * a pin without the memory leaves the receiver an id it cannot materialize,
+ * and a memory without the pin is never listed. Only the next missing call
+ * is returned (`add` before `pin_add`, because the pin carries the memory
+ * id), so a resend never duplicates the half that already landed.
+ *
+ * The payload is rebuilt from the capture-time state (`captured`, empty
+ * `mem_mesh`), which is exactly what `toss()` passed to
+ * `buildMemMeshPayload()` the first time.
+ *
+ * @param {object} item an outbox ledger item
+ * @returns {null | {
+ *   id: string, title: string, created_at: string, to_project: string,
+ *   missing: Array<'pin_add'|'add'>,
+ *   mem_mesh_project_id?: string, mcp_calls?: object, error?: string,
+ * }}
+ */
+export function pendingDelivery(item) {
+  if (!item || !PENDING_STATUSES.has(item.status)) return null;
+  const memMesh = item.mem_mesh ?? {};
+  const missing = [];
+  if (!memMesh.pin_id) missing.push('pin_add');
+  if (!memMesh.memory_id) missing.push('add');
+  if (missing.length === 0) return null;
+
+  const base = {
+    id: item.id, title: item.title, created_at: item.created_at, to_project: item.to_project, missing,
+  };
+
+  let target = item.delivery_target_project;
+  if (typeof target !== 'string' || target.length === 0) {
+    // Items captured before `delivery_target_project` existed carry only the
+    // registry id; resolve it the same way `toss()` did, and surface a
+    // failure instead of guessing a mem-mesh id.
+    let resolved;
+    try {
+      resolved = resolveTarget(item.to_project);
+    } catch (err) {
+      return { ...base, error: err.message };
+    }
+    if (!resolved.ok) return { ...base, error: resolved.message };
+    target = resolved.memMeshProjectId;
+  }
+
+  const payload = buildMemMeshPayload(
+    { ...item, status: 'captured', mem_mesh: {} }, target, { memoryId: memMesh.memory_id },
+  );
+  // `pin_add` waits for the memory id, so a missing body is always sent first.
+  const next = missing.includes('add') ? 'add' : 'pin_add';
+  return { ...base, mem_mesh_project_id: target, mcp_calls: { [next]: payload[next] } };
 }
 
 /**

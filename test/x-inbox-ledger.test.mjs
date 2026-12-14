@@ -134,11 +134,21 @@ describe('readLedger / writeLedger — round trip + idempotency', () => {
   test('readLedger skips a corrupt file instead of throwing', () => {
     const dir = join(root, '.xm', 'inbox');
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'good.json'), JSON.stringify(makeItem({ id: 'good-item' })));
+    writeFileSync(join(dir, 'good-item.json'), JSON.stringify(makeItem({ id: 'good-item' })));
     writeFileSync(join(dir, 'bad.json'), '{ not valid json');
     const items = readLedger(dir);
     expect(items).toHaveLength(1);
     expect(items[0].id).toBe('good-item');
+  });
+
+  test('readLedger skips an x-sync conflict copy named <id>.<machine>.json', () => {
+    const dir = join(root, '.xm', 'inbox');
+    const item = makeItem({ id: 'toss-20260827-0dc01579' });
+    writeLedger(dir, item, { cwd: root });
+    writeFileSync(join(dir, 'toss-20260827-0dc01579.jinwooui-Macmini.local-7a27.json'), JSON.stringify({ ...item, status: 'delivered' }));
+    const items = readLedger(dir);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toEqual(item);
   });
 
   test('readLedger sorts by created_at ascending', () => {

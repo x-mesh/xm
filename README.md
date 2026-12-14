@@ -1444,6 +1444,10 @@ A repro found while working in project A often implicates project B. `/xm:toss` 
 
 Toss captures the repro command **and its actual output** (secret-redacted, tail-bounded) plus a concrete fix direction — it refuses a "be careful"-level report with no repro. The sender writes a durable record into its own `.xm/outbox/<id>.json` and never touches the target's `.xm/`. Delivery into the target's mem-mesh space is done by the skill's own MCP calls, and the returned ids are written back with `xm inbox record`. That split matters: the CLI has no MCP session, so an id that never reaches the ledger is lost when the conversation ends.
 
+The skill stores the report body first and then adds the delivery pin. The pin ends with the body's memory id, so the receiver fetches the body by that id and does not search for it. A default mem-mesh search returns summaries without the body, and other memories that quote the toss id can rank above it. The receiver never reads the sender's outbox, so the sender and the receiver can run on different machines that use the same mem-mesh server.
+
+If the target project has no checkout on the sending machine, address its mem-mesh project id with `--remote`. The skill first checks that the mem-mesh space holds at least one memory.
+
 `/xm:relay` lists currently running local Claude, Codex, and AGY sessions in separate sections. `--provider cursor` lists saved Cursor Agent chats from the last 7 days. A send to one runs a read-only `cursor-agent` turn and returns its answer as the reply. Stored conversations and exited sessions are omitted. Codex UUIDs require a verified live CLI process. The CLI holds the session file itself, or the shared daemon holds it for a CLI that runs in the same directory. Daemon threads without a live CLI are omitted. In Claude Code, `/relay-chat` opens a conversation window for the sessions that this session talks with over relay. The window needs a Claude Code build that loads plugin mods. On other builds, the rest of xm works without it. A message that arrives shows as a toast and in a band above the prompt until you open the window. The status line names the senders of unread messages and the count for each. All addresses of one Claude session, such as its name and its socket, share one conversation. The top line of the window shows the name that other sessions see for this session, and the first 8 characters of its id. If one Claude conversation is open in several terminals, the window lists it once as unsendable, because relay cannot choose one of those processes. `/relay-chat <peer> <message>` sends the message as typed. A Korean particle after the name is allowed: `/relay-chat reviewer-33에게 …` sends to `reviewer-33`. `/relay-ctx <peer> [request]` and the `맥락 공유` button in the window send this session's context to a peer. This session's model writes a briefing with the goal, the current state, the evidence, and the open questions. The model sends it with one `xm relay send` command. If you give a request, the briefing ends with it and asks for a reply. In the window, the text in the message field is the request. `페어 지정` names a Claude or Codex session as this project's reviewer: the window lists the commits that no review covered yet, and `리뷰 요청` sends them to the pair as one `xm:review diff` request. The `자동 리뷰` option sends a light review request at the end of a turn, once per cooldown and only under a diff size cap (`xm.relayChatAutoReviewCooldownMinutes`, `xm.relayChatAutoReviewMaxLines` in `/config`). Its reply stays in the window until you press `모델에게 전달`.
 
 Use `/xm:relay sessions --provider claude|codex|agy` for the full provider list. Use `send` for a short message or `handoff` for a work summary.
@@ -1484,6 +1488,23 @@ xm inbox resolve <id> --summary "..." --verification "..."   # both required
 xm inbox drop <id> --summary "..."   # no action needed; say why
 xm inbox receipt status <id>     # did the sender actually receive the receipt?
 ```
+
+The receiver reads only mem-mesh. If a toss did not reach mem-mesh, the receiver cannot see it. On the sending side, list these undelivered items in all registered projects:
+
+```
+xm inbox pending --all --json    # outbox items with no recorded pin or memory
+```
+
+Each item gives the next missing MCP call: the body before the pin. A new Claude Code session names any item that can be resent. Items without a resolvable target stay in `pending` and are not announced.
+
+Each machine keeps its own `.xm/inbox`, so `take`, `resolve`, and `drop` also leave a state pin in the receiver's mem-mesh space. `/xm:inbox` reads these pins with `xm inbox state` before it reconciles. As a result, a toss taken on another machine needs `take --force`, a toss closed on another machine cannot be taken, and its completed delivery pin is not re-created. Claims are advisory: two machines that take the same toss at the same moment both succeed.
+
+```
+xm inbox sent --all              # every toss sent from this machine, delivered or not
+xm inbox remote-status <toss-id> --pins-file <path>   # sender view from any machine
+```
+
+`remote-status` reads the target's pins that carry the toss id tag, so it needs no outbox. Tosses delivered before this tag existed report `unknown`. `/xm:toss` checks mem-mesh for an existing copy, resends the rest, and records the ids from the outbox owner directory.
 
 `take` only marks an item as picked up — `resolve` is what closes it, and it refuses to without `--summary` and `--verification`. The receipt is the only thing the sender ever sees, so one asserting "resolved" with nothing behind it closes the report against a fix that may not exist; `--verification` must name the check actually run, not restate the summary. Resolving sends a receipt back to the sender and returns a `pin_complete` call that closes the delivery pin — skip it and every later session start announces a report that is already closed. When receipt delivery fails, `xm inbox receipt retry <id>` re-sends it rather than silently reporting success.
 

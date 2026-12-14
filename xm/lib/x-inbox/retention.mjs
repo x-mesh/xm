@@ -94,16 +94,26 @@ function toEpochMs(value) {
   return Number.isFinite(parsed) ? parsed : NaN;
 }
 
-/** True when `item.status` is one of `TERMINAL_STATUSES`. */
+/**
+ * True when `item.status` is one of `TERMINAL_STATUSES`, or when another
+ * machine resolved or dropped the item (`remote_state`, see state.mjs).
+ * Without the second case a report closed elsewhere would stay in this
+ * machine's live ledger forever.
+ */
 export function isTerminal(item) {
-  return !!item && TERMINAL_STATUSES.includes(item.status);
+  return !!item && (TERMINAL_STATUSES.includes(item.status) || REMOTE_TERMINAL.has(item.remote_state?.state));
 }
+
+const REMOTE_TERMINAL = new Set(['resolved', 'dropped']);
 
 /**
  * The timestamp the 30-day retention clock runs from. See file header for
  * why the fallback chain is safe (can only undercount age, never overcount).
  */
 export function terminalSince(item) {
+  if (!TERMINAL_STATUSES.includes(item?.status) && REMOTE_TERMINAL.has(item?.remote_state?.state)) {
+    return item.remote_state.checked_at ?? item.created_at;
+  }
   return item?.resolved_at ?? item?.updated_at ?? item?.created_at;
 }
 

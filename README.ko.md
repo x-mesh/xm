@@ -1442,6 +1442,10 @@ xm remote start            # gateway + host 동시 기동
 
 toss는 재현 명령과 **실제 출력**(시크릿 마스킹, 뒷부분만 보존), 그리고 구체적인 수정 방향을 함께 담습니다 — 재현 없는 "조심하세요" 수준의 리포트는 거부합니다. 보내는 쪽은 자기 `.xm/outbox/<id>.json`에 기록을 남기고 대상의 `.xm/`은 절대 건드리지 않습니다. 대상 mem-mesh 공간으로의 전달은 스킬 자신의 MCP 호출로 이루어지며, 반환된 id는 `xm inbox record`로 되돌려 기록합니다. 이 분리가 중요한 이유는 CLI에 MCP 세션이 없기 때문입니다 — 원장에 남지 않은 id는 대화가 끝나는 순간 사라집니다.
 
+스킬은 리포트 본문을 먼저 저장하고, 그다음에 전달 pin을 만듭니다. pin 끝에는 본문의 memory id가 붙어 있어서, 받는 쪽은 검색하지 않고 그 id로 본문을 바로 가져옵니다. mem-mesh 기본 검색은 본문 없이 요약만 돌려주고, toss id를 언급한 다른 memory가 본문보다 앞 순위에 올 수 있기 때문입니다. 받는 쪽은 보내는 쪽의 outbox를 읽지 않으므로, 같은 mem-mesh 서버를 쓰기만 하면 두 쪽이 서로 다른 머신에 있어도 됩니다.
+
+대상 프로젝트가 보내는 머신에 체크아웃되어 있지 않다면 `--remote`로 그 프로젝트의 mem-mesh 프로젝트 id를 지정합니다. 스킬은 먼저 그 mem-mesh 공간에 memory가 하나 이상 있는지 확인합니다.
+
 `/xm:relay`는 현재 실행 중인 로컬 Claude·Codex·AGY 세션만 provider별로 보여 줍니다. `--provider cursor`는 최근 7일 안에 쓴 Cursor Agent 채팅을 보여 주며, 여기로 보내면 읽기 전용 `cursor-agent` 턴을 한 번 실행해 그 답을 답장으로 돌려줍니다. 저장된 대화나 종료된 세션은 목록에 넣지 않습니다. Codex는 실제로 실행 중인 CLI 프로세스를 확인합니다. CLI가 UUID별 파일을 직접 열고 있거나, 같은 디렉터리에서 실행 중인 CLI를 대신해 공유 daemon이 열고 있어야 합니다. 실행 중인 CLI가 없는 daemon thread는 제외합니다. 한 provider의 목록은 `/xm:relay sessions --provider claude|codex|agy`로 확인합니다. 짧은 메시지는 `send`, 작업 요약은 `handoff`로 보냅니다. Claude Code에서는 `/relay-chat`으로 relay로 주고받는 세션별 대화창을 엽니다. 이 대화창은 플러그인 mod를 불러오는 Claude Code 버전에서만 보이고, 그 밖의 버전에서도 xm의 나머지 기능은 그대로 동작합니다. 메시지가 오면 toast와 입력창 위 띠에 내용 앞부분이 보이고, 띠는 대화창을 열 때까지 남습니다. 상태 줄에는 읽지 않은 메시지를 보낸 상대와 상대별 건수가 나옵니다. 한 Claude 세션이 이름과 소켓처럼 여러 주소로 보낸 메시지는 대화 하나에 모입니다. 대화창 맨 위 줄에는 다른 세션의 상대 목록에 보이는 이 세션의 이름과 세션 id 앞 8자리가 나옵니다. 같은 Claude 대화를 여러 터미널에서 열면 relay가 보낼 프로세스를 고를 수 없으므로, 대화창은 그 대화를 한 번만 보여 주고 전송 불가로 표시합니다. `/relay-chat <상대> <메시지>`는 입력한 메시지를 그대로 보냅니다. 상대 이름 뒤에 조사를 붙여도 됩니다(`/relay-chat reviewer-33에게 …`). `/relay-ctx <상대> [요청]`과 대화창의 `맥락 공유`는 이 세션의 맥락을 상대에게 보냅니다. 이 세션의 모델이 목표, 현재 상태, 근거, 남은 질문을 담은 브리핑을 써서 `xm relay send` 한 번으로 보냅니다. 요청을 붙이면 브리핑 끝에 요청을 적고 답장을 요청합니다. 대화창에서는 입력란에 써 둔 글이 요청이 됩니다. `페어 지정`은 Claude나 Codex 세션을 이 프로젝트의 리뷰어로 정합니다. 대화창이 아직 리뷰하지 않은 커밋을 모아 보여 주고, `리뷰 요청`은 그 커밋들을 `xm:review diff` 요청 하나로 페어에게 보냅니다. `자동 리뷰` 옵션을 켜면 턴이 끝날 때 가벼운 검토 요청을 보내되, 쿨다운마다 한 번, diff 크기 상한 아래에서만 보냅니다(`/config`의 `xm.relayChatAutoReviewCooldownMinutes`, `xm.relayChatAutoReviewMaxLines`). 그 답장은 `모델에게 전달`을 누를 때까지 대화창에만 남습니다.
 
 macOS와 Linux에서 셸 adapter는 Claude의 비공개 로컬 inbox에 메시지를 제출하고, Codex 메시지는 공유 daemon의 queue에 넣습니다. 어느 쪽도 상대가 읽었다는 보장은 아닙니다. Windows named pipe는 지원하지 않습니다.
@@ -1480,6 +1484,23 @@ xm inbox resolve <id> --summary "..." --verification "..."   # 둘 다 필수
 xm inbox drop <id> --summary "..."   # 조치 불필요 — 이유를 남김
 xm inbox receipt status <id>     # 보낸 쪽이 실제로 수신했는지 확인
 ```
+
+받는 쪽은 mem-mesh만 읽으므로, mem-mesh에 전달되지 않은 toss는 받는 쪽에 보이지 않습니다. 보내는 쪽에서는 등록된 프로젝트 전체에서 아직 전달되지 않은 항목을 확인할 수 있습니다:
+
+```
+xm inbox pending --all --json    # pin이나 memory id가 기록되지 않은 outbox 항목
+```
+
+각 항목에는 다음에 할 MCP 호출 하나가 들어 있습니다. 본문이 빠졌으면 본문을, 그다음에 pin을 보냅니다. Claude Code 새 세션을 열면 다시 보낼 수 있는 항목을 알려 줍니다. 대상을 찾지 못한 항목은 `pending`에만 남고 알리지 않습니다.
+
+머신마다 `.xm/inbox`가 따로 있으므로, `take`, `resolve`, `drop`은 받는 쪽 mem-mesh 공간에 상태 pin도 남깁니다. `/xm:inbox`는 대조하기 전에 `xm inbox state`로 이 pin을 읽습니다. 그래서 다른 머신이 맡은 toss는 `take --force`로만 맡을 수 있고, 다른 머신이 닫은 toss는 맡을 수 없으며, 그 완료된 전달 pin을 다시 만들지 않습니다. 맡기 표시는 권고일 뿐이어서 두 머신이 같은 순간에 맡으면 둘 다 성공합니다.
+
+```
+xm inbox sent --all              # 이 머신에서 보낸 toss 전체, 전달 여부 포함
+xm inbox remote-status <toss-id> --pins-file <path>   # 어느 머신에서든 보는 발신 측 상태
+```
+
+`remote-status`는 대상 공간에서 toss id 태그가 붙은 pin을 읽으므로 outbox가 필요 없습니다. 이 태그가 생기기 전에 전달된 toss는 `unknown`으로 나옵니다. `/xm:toss`는 mem-mesh에 같은 항목이 이미 있는지 먼저 확인하고, 없는 것만 다시 보낸 뒤 outbox가 있는 프로젝트 디렉터리에서 id를 기록합니다.
 
 `take`는 항목을 집어들었다는 표시일 뿐이고, 닫는 것은 `resolve`입니다 — `--summary`와 `--verification` 없이는 전이를 거부합니다. receipt는 보낸 쪽이 보는 유일한 것이라, 근거 없이 "resolved"라고 주장하는 receipt는 존재하지 않을 수도 있는 수정에 대고 리포트를 닫아버립니다. `--verification`에는 요약을 되풀이하지 말고 실제로 돌린 검사를 적습니다. resolve는 보낸 쪽에 receipt를 보내는 동시에 배달 pin을 닫는 `pin_complete` 호출을 반환합니다 — 이를 건너뛰면 이후 모든 세션 시작에서 이미 닫힌 리포트가 계속 알림으로 뜹니다. receipt 전달이 실패하면 성공한 척하지 않고 `xm inbox receipt retry <id>`로 재전송합니다.
 
