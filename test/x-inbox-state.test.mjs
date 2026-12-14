@@ -151,6 +151,16 @@ describe('state pins — another machine sees and respects them', () => {
   });
 });
 
+describe('machine names in state pins', () => {
+  test('whitespace in XM_MACHINE_ID becomes "-" so the pin still parses', () => {
+    twoMachines(({ home, a }) => {
+      const call = JSON.parse(runCli(['take', TOSS_ID, '--json'], { home, cwd: a, machine: '  mac book  pro ' }).stdout).mcp_calls.state_pin_add;
+      expect(call.content).toStartWith(`inbox-state taken · ${TOSS_ID} · mac-book-pro · `);
+      expect(parseStatePin({ id: 'p', content: call.content })).toMatchObject({ host: 'mac-book-pro' });
+    });
+  });
+});
+
 describe('summarizeStates — ranks states without timestamps', () => {
   test('a terminal state wins over takes in any order, and takes keep every machine', () => {
     const pin = (id, state, host) => ({ id, content: `inbox-state ${state} · ${TOSS_ID} · ${host} · 2026-12-10T00:00:00.000Z` });

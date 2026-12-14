@@ -32,10 +32,15 @@ const TERMINAL_SHARED = new Set(['resolved', 'dropped']);
 
 const STATE_PIN_PATTERN = /^inbox-state (taken|resolved|dropped) · (toss-\d{8}-[0-9a-f]{8}) · (\S+)(?: · (\S+))?$/;
 
-/** This machine's name in state pins. `XM_MACHINE_ID` overrides the hostname. */
+/**
+ * This machine's name in state pins. `XM_MACHINE_ID` overrides the hostname.
+ * Whitespace becomes `-`: the pin format separates fields with spaces, and a
+ * name with a space would make every pin this machine writes unparseable.
+ */
 export function machineName() {
   const override = process.env.XM_MACHINE_ID;
-  return typeof override === 'string' && override.trim() ? override.trim() : hostname();
+  const name = typeof override === 'string' && override.trim() ? override.trim() : hostname();
+  return name.replace(/\s+/g, '-');
 }
 
 /** Map a ledger status to its shared state; null for states that are not shared. */

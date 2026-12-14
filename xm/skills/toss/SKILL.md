@@ -60,8 +60,10 @@ Code or Codex with live mem-mesh MCP tools and makes the calls itself.
    When the project is checked out only on another machine, use its exact mem-mesh project
    id with `--remote`. Before that, confirm the space exists:
    `mcp__mem-mesh__search(query="", project_id=<id>, limit=1, response_format="minimal")`
-   must return at least one result. An empty result means a wrong id or an unused space:
-   ask the user for the id. Never use `--remote` to bypass an `ambiguous` result.
+   should return at least one result. An empty result means a wrong id or a space with no
+   memories yet: show the id and ask the user to confirm it. Use `--remote` with that id
+   only after the user confirms it, since a new project's space is legitimately empty.
+   Never use `--remote` to bypass an `ambiguous` result.
 2. **Gather the four required pieces** before calling `xm toss`:
 
    | Flag | Content |
@@ -205,9 +207,14 @@ resend ("pending", "못 보낸 toss 다시 보내줘"):
    - `conflict` or any other reason: stop and show the message to the user. Never call
      `add`, because a second body would be stored.
 4. When `pin_add` is next, call `mcp__mem-mesh__pin_list(project_id=<mem_mesh_project_id>,
-   tags=["inbox"], status=<s>, limit=10)` for each of `open`, `in_progress`, and
-   `completed`. A pin whose `content` starts with `<id> —` already exists: record its id
-   with `--pin-id`. Otherwise call `pin_add` with the printed arguments and record the id.
+   tags=["inbox", <id>], status=<s>, limit=10)` for each of `open`, `in_progress`, and
+   `completed`. The toss id tag narrows the list to this toss, so the limit cannot hide
+   its pin. A pin whose `content` starts with `<id> —` already exists: record its id with
+   `--pin-id`. If none matches, repeat the three calls with `tags=["inbox"]` only, because
+   pins sent before the toss id tag existed carry only `inbox`. When one of those calls
+   returns `count == limit`, the list may be cut: do not call `pin_add`; report the item
+   as unconfirmed instead. Otherwise call `pin_add` with the printed arguments and record
+   the id.
 5. Report each item as resent, already present, or still undelivered with the reason.
 
 ## Common Rationalizations
