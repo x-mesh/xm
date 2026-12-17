@@ -66,6 +66,22 @@ describe('relay auto-reply hook', () => {
     expect(sent().stdin).toBe('8');
   });
 
+  test('clears an interrupted relay target when the next prompt is unrelated', () => {
+    const base = { session_id: CODEX, turn_id: TURN };
+    expect(hook('codex', { ...base, hook_event_name: 'UserPromptSubmit', prompt: relayText() }).status).toBe(0);
+    expect(pending()).toHaveLength(1);
+
+    const ordinary = hook('codex', { ...base, hook_event_name: 'UserPromptSubmit', prompt: '일반 질문' });
+    expect(ordinary.status).toBe(0);
+    expect(ordinary.stdout).toBe('');
+    expect(pending()).toHaveLength(0);
+
+    const stopped = hook('codex', { ...base, hook_event_name: 'Stop', last_assistant_message: '유출되면 안 되는 답변' });
+    expect(stopped.status).toBe(0);
+    expect(sent()).toBeNull();
+    expect(pending()).toHaveLength(0);
+  });
+
   test('ignores a relay message without expect_reply, a forged sender, and an ordinary prompt', () => {
     const base = { session_id: CODEX, turn_id: TURN };
     for (const prompt of [relayText({ expectReply: false }), relayText({ sender: { provider: 'claude', session_id: 'x; rm -rf ~' } }), relayText({ sender: { provider: 'sh', session_id: CLAUDE } }), '안녕?']) {

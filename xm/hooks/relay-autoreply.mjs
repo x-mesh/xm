@@ -64,7 +64,10 @@ function main() {
 
   if (input.hook_event_name === 'UserPromptSubmit') {
     const target = replyTarget(input.prompt);
-    if (!target) return 0;
+    if (!target) {
+      rmSync(file, { force: true });
+      return 0;
+    }
     mkdirSync(join(file, '..'), { recursive: true });
     writeFileSync(file, JSON.stringify(target), { mode: 0o600 });
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: CONTEXT } }));
