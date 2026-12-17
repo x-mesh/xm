@@ -17,10 +17,27 @@ const CLAUDE = process.env.XM_RELAY_CLAUDE_BIN || 'claude';
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_MESSAGE_LENGTH = 16384;
 const ENVELOPE_TAG = /<\s*\/?\s*cross-session-message\b[^>]*>/gi;
+const MESH_CONTROL_CHAR = /[\x00-\x1f\x7f]/;
+const MESH_ANSI = new RegExp(String.fromCharCode(27) + '\\[[0-?]*[ -/]*[@-~]', 'g');
+const MESH_DEFAULT_TIMEOUT_MS = 100_000;
+
+function safeEnvelopeMessage(message) {
+  return message.replace(ENVELOPE_TAG, tag => tag.replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+}
+
+function meshTimeoutMs() {
+  const value = process.env.XM_RELAY_MESH_TIMEOUT_MS || '';
+  const timeout = Number(value);
+  return /^[0-9]+$/.test(value) && Number.isSafeInteger(timeout) && timeout > 0
+    ? timeout : MESH_DEFAULT_TIMEOUT_MS;
+}
 
 function meshTarget(options) {
   const targets = options['--to'] || [];
-  if (!targets.some(target => target.startsWith('mesh:'))) return null;
+  if (!targets.some(target => target.startsWith('mesh:'))) {
+    if (options['--team']) throw new Error('--team is only supported with mesh send');
+    return null;
+  }
   if (targets.length !== 1) throw new Error('mesh send requires one explicit recipient');
   const address = targets[0].slice('mesh:'.length);
   const boundary = address.lastIndexOf('/');
@@ -49,10 +66,11 @@ function parseArgs(argv) {
     }
     const inlineMessage = rest[index].startsWith('--message=');
     const flag = inlineMessage ? '--message' : rest[index];
-    if (!['--project', '--provider', '--thread', '--session', '--to', '--kind', '--request-id', '--in-reply-to', '--message', '--message-file', '--from-provider', '--from-session'].includes(flag)) throw new Error(`unknown option: ${flag}`);
+    if (!['--project', '--provider', '--thread', '--session', '--to', '--team', '--kind', '--request-id', '--in-reply-to', '--message', '--message-file', '--from-provider', '--from-session'].includes(flag)) throw new Error(`unknown option: ${flag}`);
     const value = inlineMessage ? rest[index].slice('--message='.length) : rest[++index];
     if (!value || (!inlineMessage && value.startsWith('--'))) throw new Error(`${flag} requires a value`);
     if (flag === '--to') { (options[flag] ||= []).push(value); continue; }
+    if (flag === '--team' && (!value.trim() || MESH_CONTROL_CHAR.test(value))) throw new Error('--team must be non-empty and contain no control characters');
     if (options[flag]) throw new Error(`duplicate option: ${flag}`);
     options[flag] = value;
   }
@@ -68,11 +86,13 @@ function parseArgs(argv) {
   if (options['--kind'] && !['message', 'command'].includes(options['--kind'])) throw new Error('--kind must be message or command');
   for (const flag of ['--request-id', '--in-reply-to']) if (options[flag] && !THREAD_ID.test(options[flag])) throw new Error(`${flag} requires an exact UUID`);
   if (command === 'chat') {
+    if (options['--team']) throw new Error('--team is only supported with mesh send');
     if (options['--thread'] || options['--session'] || options['--to'] || options['--message']) throw new Error('chat selects its recipient interactively; use send for explicit recipients or inline messages');
     if (options['--message-file'] === '-') throw new Error('chat reads the terminal; pass a file path, not -, to --message-file');
     return { command, options };
   }
   if (Boolean(options['--message']) === Boolean(options['--message-file'])) throw new Error('send requires exactly one of --message or --message-file');
+  if (options['--team'] && !options['--to']?.some(target => target.startsWith('mesh:'))) throw new Error('--team is only supported with mesh send');
   if (options['--to'] && !meshTarget(options)) {
     if (options['--thread'] || options['--session'] || options['--provider']) throw new Error('--to cannot be combined with --provider, --thread or --session');
     for (const target of options['--to']) if (!/^(codex|claude|agy|cursor):[0-9a-f-]{36}$/i.test(target) || !THREAD_ID.test(target.split(':')[1]) || !['codex', 'claude', 'agy', 'cursor'].includes(target.split(':')[0])) throw new Error('--to requires provider:UUID');
@@ -271,7 +291,7 @@ function senderName(replyTo) {
 }
 
 function claudeEnvelope(message, fromName) {
-  const safeBody = message.replace(ENVELOPE_TAG, tag => tag.replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+  const safeBody = safeEnvelopeMessage(message);
   return `<cross-session-message from-name="${fromName}">\n${safeBody}\n</cross-session-message>`;
 }
 
@@ -633,18 +653,23 @@ async function sendAgyMessage(options) {
     note: 'AGY agentapi accepted the request; this is not proof the receiver read or acted.' };
 }
 
-function sendMeshMessage(address, message, requestId) {
-  const failed = reason => ({ ok: false, provider: 'mesh', address, state: 'failed',
-    delivered: false, request_id: requestId, reason });
-  const result = spawnSync('tm-agent', ['send', '--request-id', requestId, '--', address, message], {
-    encoding: 'utf8', timeout: 100_000,
+function sendMeshMessage(address, message, requestId, team) {
+  const failed = (reason, state = 'failed', detail) => ({ ok: false, provider: 'mesh', address, team, state,
+    delivered: false, request_id: requestId, reason, ...(detail === undefined ? {} : { detail }) });
+  const binary = process.env.XM_RELAY_TM_AGENT || 'tm-agent';
+  const result = spawnSync(binary, ['send', '--team', team, '--request-id', requestId, '--', address, safeEnvelopeMessage(message)], {
+    encoding: 'utf8', timeout: meshTimeoutMs(),
   });
   if (result.error?.code === 'ENOENT') return failed('tm_agent_not_found');
-  if (result.error || result.signal) return failed('mesh_outcome_unconfirmed');
+  if (result.error || result.signal) return failed('mesh_outcome_unconfirmed', 'unknown');
   let receipt;
   try {
     receipt = JSON.parse(result.stdout);
   } catch {
+    if (result.status !== 0) {
+      const detail = String(result.stderr || '').replace(MESH_ANSI, '').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 300);
+      return failed('tm_agent_rejected', 'failed', detail);
+    }
     return failed('invalid_mesh_receipt');
   }
   if (receipt?.request_id !== requestId) return failed('invalid_mesh_receipt');
@@ -654,7 +679,7 @@ function sendMeshMessage(address, message, requestId) {
   if (result.status !== 0 || receipt.ok !== true || !['submitted', 'delivered'].includes(receipt.state)) {
     return failed('invalid_mesh_receipt');
   }
-  return { ok: true, provider: 'mesh', address, state: receipt.state,
+  return { ok: true, provider: 'mesh', address, team, state: receipt.state,
     delivered: receipt.state === 'delivered', request_id: requestId };
 }
 
@@ -664,8 +689,11 @@ async function dispatchSend(options) {
   if (!message?.trim() || message.length > MAX_MESSAGE_LENGTH) throw new Error(`message must contain 1-${MAX_MESSAGE_LENGTH} characters`);
   const address = meshTarget(options);
   if (address !== null) {
-    const result = sendMeshMessage(address, message, requestId);
-    return { ok: result.ok, request_id: requestId, state: result.state, results: [result] };
+    const team = options['--team'] || process.env.TERMMESH_TEAM;
+    if (!team || !team.trim()) throw new Error('mesh send requires --team or TERMMESH_TEAM');
+    if (MESH_CONTROL_CHAR.test(team)) throw new Error('TERMMESH_TEAM must contain no control characters');
+    const result = sendMeshMessage(address, message, requestId, team);
+    return { ok: result.ok, request_id: requestId, team, state: result.state, results: [result] };
   }
   const targets = options['--to'] || [`${options['--provider'] || 'codex'}:${options['--thread'] || options['--session']}`];
   const results = [];
@@ -693,7 +721,7 @@ async function dispatchSend(options) {
 
 async function main(argv) {
   const { command, options } = parseArgs(argv);
-  if (command === 'help') return { ok: true, usage: 'xm relay sessions [--provider codex|claude|agy|cursor] [--project ID] | xm relay chat [--project ID] [--provider PROVIDER] [--message-file PATH] | xm relay send (--to PROVIDER:UUID ... | --to mesh:HOST/AGENT | --provider PROVIDER --thread/--session UUID) (--message TEXT | --message-file PATH|-) [--kind message|command] [--request-id UUID] [--in-reply-to UUID] [--expect-reply] [--from-provider PROVIDER --from-session UUID]', note: 'Chat selects message recipients only. No tmux, attach, resume, or new conversation is launched. AGY requires local agentapi backend context.' };
+  if (command === 'help') return { ok: true, usage: 'xm relay sessions [--provider codex|claude|agy|cursor] [--project ID] | xm relay chat [--project ID] [--provider PROVIDER] [--message-file PATH] | xm relay send (--to PROVIDER:UUID ... | --to mesh:HOST/AGENT | --provider PROVIDER --thread/--session UUID) (--message TEXT | --message-file PATH|-) [--team TEAM] [--kind message|command] [--request-id UUID] [--in-reply-to UUID] [--expect-reply] [--from-provider PROVIDER --from-session UUID]', note: 'Chat selects message recipients only. No tmux, attach, resume, or new conversation is launched. AGY requires local agentapi backend context.' };
   if (command === 'sessions') return listProvider(options['--provider'] || 'codex', options['--project']);
   if (command === 'chat') {
     await runChat(options, { listProvider, registryProject, projectNameFor: createProjectNameResolver(), send: dispatchSend,
