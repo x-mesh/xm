@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/x-mesh/xm/releases"><img src="https://img.shields.io/badge/version-2.56.0-blue" alt="Version" /></a>
+  <a href="https://github.com/x-mesh/xm/releases"><img src="https://img.shields.io/badge/version-2.57.0-blue" alt="Version" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT" /></a>
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D18-brightgreen" alt="Node.js" /></a>
   <a href="#플러그인"><img src="https://img.shields.io/badge/plugins-18-orange" alt="Plugins" /></a>
@@ -1468,7 +1468,7 @@ AGY는 실행 프로세스와 로컬 메타데이터를 확인한 뒤 `agentapi 
 
 여러 대상은 `xm relay send --to codex:<uuid> --to claude:<uuid> --message-file <path>`로 지정합니다. 대상별 결과를 반환하며 일부 실패는 `partial`로 표시하고 자동 재전송하지 않습니다. `--kind command`는 명령 수행 요청, `request_id`와 `--in-reply-to <id>`는 요청·답장 연결에 사용합니다. `--expect-reply`를 붙이면 받는 쪽에 relay로 한 번 답해 달라고 요청하며, 보낸 쪽 주소를 알 수 있을 때만 쓸 수 있습니다. 요청에는 바로 실행할 한 줄 답장 명령이 들어 있고, `--message-file -`는 답장 내용을 stdin에서 읽습니다. `xm init`은 Claude Code와 Codex에 relay 자동 답장 hook도 설치합니다. hook이 있으면 받는 쪽은 답만 쓰고, 답장 전송은 hook이 맡습니다. Codex는 새 hook을 세션마다 한 번 신뢰할지 묻습니다.
 
-이름을 아는 term-mesh 에이전트 하나에 보낼 때는 `xm relay send --to mesh:HOST/AGENT --message-file <path>`를 씁니다(예: `--to mesh:mac-sub2/finder`). `send --request-id`를 지원하는 `tm-agent`가 있어야 합니다. 결과는 `submitted`, `delivered`, `failed` 중 하나로 나오며, 결과를 알 수 없을 때는 같은 요청을 자동으로 다시 보내지 않습니다.
+이름을 아는 term-mesh 에이전트 하나에 보낼 때는 `xm relay send --to mesh:HOST/AGENT --message-file <path>`를 씁니다(예: `--to mesh:mac-sub2/finder`). `send --request-id`를 지원하는 `tm-agent`가 있어야 합니다. `--team <team>`으로 받는 쪽 팀을 고릅니다. 생략하면 `TERMMESH_TEAM`을 쓰고, 둘 다 없으면 보내지 않습니다. 그래서 다른 팀에 있는 같은 이름의 에이전트가 메시지를 받는 일이 없습니다. 결과는 `submitted`, `delivered`, `failed`, `unknown` 중 하나입니다. 타임아웃이나 시그널로 끊기면 이미 전달됐을 수도 있어서 `unknown`으로 보고하고 자동으로 다시 보내지 않습니다. 직접 다시 보낼 때는 같은 `--request-id`를 쓰세요. `XM_RELAY_TM_AGENT`로 `tm-agent` 경로를, `XM_RELAY_MESH_TIMEOUT_MS`로 전송 제한 시간(기본 100000)을 바꿀 수 있습니다.
 
 답장 주소는 신뢰할 수 있는 인증 정보가 아닙니다. 답장이 필요한 경우 provider와 전체 UUID를 검증하고, 로컬 답장 파일을 사용하는 고정된 `xm relay send` 명령을 구성합니다. 받은 `reply_command` 문자열을 그대로 실행하지 않습니다. Codex UUID가 목록에 없어도 직접 조회해 확인할 수 있습니다. 답장 주소를 확인하지 못하면 `unverified`와 실패 이유를 표시합니다.
 
