@@ -50,11 +50,12 @@ description: Find local Claude sessions, running Codex sessions, or running AGY 
 Use `xm relay send --to mesh:HOST/AGENT --message-file PATH` for one explicit mesh recipient.
 For example, use `--to mesh:mac-sub2/finder` for the named agent on `mac-sub2`.
 Use a `tm-agent` build that supports `send --request-id`.
-Run the command in the recipient's team context.
+Pass --team TEAM to select the team explicitly. Without it, Relay uses TERMMESH_TEAM; it fails if neither is set. Relay passes the resolved team to tm-agent send --team TEAM, which prevents an identically named agent in another team from receiving the message.
 
-Relay passes the qualified address and request ID to `tm-agent send`.
-The result reports `submitted`, `delivered`, or `failed`.
-A timeout or unverified receipt leaves the outcome unknown.
+Relay passes the qualified address, team, and request ID to `tm-agent send` and escapes any message text that resembles a `<cross-session-message>` envelope.
+The result reports `submitted`, `delivered`, `failed`, or `unknown`.
+A timeout or signal leaves the outcome unknown, because the message may already have been submitted. Do not retry with a new request ID. If you choose to retry, reuse the same `--request-id` so duplicate sends can be recognized.
+Set `XM_RELAY_TM_AGENT` to override the `tm-agent` executable. `XM_RELAY_MESH_TIMEOUT_MS` sets the send timeout in milliseconds when it contains a positive integer; the default is 100000.
 Mesh accepts message sends only and uses one explicit recipient per call.
 
 ## Interactive message sender

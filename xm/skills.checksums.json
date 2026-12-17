@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1797286692918,
+  "generatedAt": 1797511414995,
   "version": 3,
   "skills": [
     {
@@ -246,8 +246,8 @@
     },
     {
       "plugin": "relay",
-      "sha256": "db4ca091a2999539a69e6c3768ffac7b042774391ab148990dd711a1c0a9b462",
-      "bytes": 28231,
+      "sha256": "4ddf3c348c83fd0f43fc730e3af8845c9ae55efbe27f812a6a3066a9d36f9f63",
+      "bytes": 28899,
       "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "referenceFiles": 0,
       "referenceBytes": 0,
