@@ -21,6 +21,16 @@ jobs:
             test/adaptive-routing.test.mjs \
             test/build-lifecycle.test.mjs \
             test/worktrees/finish.test.mjs \
+            test/relay-autoreply-hook.test.mjs \
+            test/setup-global-relay-hook.test.mjs \
+            test/x-relay-agy-cli.test.mjs \
+            test/x-relay-agy.test.mjs \
+            test/x-relay-chat.test.mjs \
+            test/x-relay-claude-cli.test.mjs \
+            test/x-relay-codex-cli.test.mjs \
+            test/x-relay-cursor-cli.test.mjs \
+            test/x-relay-live.test.mjs \
+            test/x-relay-mesh-cli.test.mjs \
             test/x-plan-cli.test.mjs \
             test/x-review-lifecycle.test.mjs \
             test/x-eval-cli.test.mjs \
