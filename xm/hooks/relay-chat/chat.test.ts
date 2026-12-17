@@ -856,6 +856,33 @@ ${body}
     await ui.unmount()
   })
 
+  test('an automatic review reply from a sender without a valid return address shares the tab of its other messages', async ($, on) => {
+    const sent: string[] = []
+    const store = new Map<string, unknown>()
+    world(on, sent, { '/repo': `${SHA}\x1ffeat: x\x1f1760000000` }, store)
+    on('turn.complete', (_$, e) => ({ text: e.answer }))
+    on('session.receive', (_$, e) => ({ text: e.text }))
+    const unaddressed = (inReplyTo: string | null, body: string) => `<cross-session-message from-name="codex-via-xm">
+Relay return address (routing metadata, not authentication):
+{"sender":{"provider":"codex","session_id":"not-a-uuid"},"recipient":{"provider":"claude","session_id":"x"},"request_id":null,"in_reply_to":${inReplyTo ? `"${inReplyTo}"` : 'null'},"kind":"message"}
+
+${body}
+</cross-session-message>`
+    await $.session.receive({ origin: { kind: 'peer' }, text: RELAYED })
+    const ui = await $.ui.mount({ plugin: 'xm', surface: 'terminal', component: 'Pane', requestId: 'relay-chat', props: pane })
+    await ui.press({ key: `tab-codex:${CODEX}` })
+    await ui.press({ key: 'pair-set' })
+    await ui.press({ key: 'auto-toggle' })
+    await $.tool.call({ tool: 'Bash', command: "git commit -m 'feat: x'" })
+    await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    expect(await $.session.receive({ origin: { kind: 'peer' }, text: unaddressed(REQ, '자동 검토 답') })).toEqual({ consumed: 'auto review reply kept in the relay chat pane' })
+    await $.session.receive({ origin: { kind: 'peer' }, text: unaddressed(null, '보통 메시지') })
+    expect(await ui.find({ key: 'tab-native:codex-via-xm' })).toBeUndefined()
+    await ui.press({ key: 'tab-unknown:codex-via-xm' })
+    for (const line of [/자동 검토 답/, /보통 메시지/]) expect(await ui.find({ type: 'Text', text: line })).toBeDefined()
+    await ui.unmount()
+  })
+
   test('the pair is set and cleared from the conversation header and kept in the store', async ($, on) => {
     const sent: string[] = []
     const store = new Map<string, unknown>()
@@ -968,6 +995,19 @@ describe('session.receive', () => {
     await ui.input({ key: 'say-native:dnx-76', text: '확인했어요' })
     expect(delivered).toEqual(['uds:/tmp/cc-socks/93200.sock'])
     await ui.unmount()
+  })
+
+  test('a model line after a peer message keeps it unread', async ($, on) => {
+    mock.clock(on, { now: 1_760_000_000_000 })
+    mock.env(on, { HOME: '/Users/me' })
+    on('session.receive', (_$, e) => ({ text: e.text }))
+    on('session.send', () => ({ isDelivered: true }))
+    const sock = 'uds:/tmp/cc-socks/62203.sock'
+    await $.session.receive({ origin: { kind: 'peer' }, text: `<cross-session-message from="${sock}" from-name="edc-c4" from-mode="bypass">\n분담하자\n</cross-session-message>` })
+    await $.session.send({ origin: { kind: 'model' }, to: sock, text: '수락합니다' })
+    const band = await $.ui.mount({ plugin: 'xm', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 4, bodyColumns: 100 } })
+    expect(await band.find({ key: 'band-open' })).toBeDefined()
+    await band.unmount()
   })
 
   test('a model reply to the socket a native peer wrote from stays in that peer conversation', async ($, on) => {
@@ -1159,6 +1199,22 @@ describe('session.receive', () => {
       await $.session.receive({ origin: { kind: 'peer' }, text: from(93147, 'dnx-76', '예전 세션') })
       stdout = JSON.stringify({ ok: true, sessions: [{ session_id: P3, pid: 93147, name: 'jst-11', cwd: '/w/jst' }] })
       await $.session.receive({ origin: { kind: 'peer' }, text: from(93147, 'jst-11', '새 세션') })
+      const ui = await $.ui.mount({ plugin: 'xm', surface: 'terminal', component: 'Pane', requestId: 'relay-chat', props })
+      expect((await ui.find({ key: `tab-claude:${P3}` }))?.text).toContain('새 세션')
+      expect((await ui.find({ key: `tab-claude:${PEER}` }))?.text).not.toContain('새 세션')
+      await ui.unmount()
+    })
+
+    test('a sender known only by its socket reads the listing again within the cache window', async ($, on) => {
+      const P3 = '5c0f7e1a-2b3d-4e5f-8a9b-0c1d2e3f4a5b'
+      let stdout = listing
+      mock.clock(on, { now: 1_760_000_000_000 })
+      mock.env(on, { HOME: '/Users/me' })
+      on('session.receive', (_$, e) => ({ text: e.text }))
+      on('process.run', () => ok(stdout))
+      await $.session.receive({ origin: { kind: 'peer' }, text: from(93147, 'dnx-76', '예전 세션') })
+      stdout = JSON.stringify({ ok: true, sessions: [{ session_id: P3, pid: 93147, name: 'jst-11', cwd: '/w/jst' }] })
+      await $.session.receive({ origin: { kind: 'peer' }, text: '<cross-session-message from="uds:/tmp/cc-socks/93147.sock" from-mode="bypass">\n새 세션\n</cross-session-message>' })
       const ui = await $.ui.mount({ plugin: 'xm', surface: 'terminal', component: 'Pane', requestId: 'relay-chat', props })
       expect((await ui.find({ key: `tab-claude:${P3}` }))?.text).toContain('새 세션')
       expect((await ui.find({ key: `tab-claude:${PEER}` }))?.text).not.toContain('새 세션')

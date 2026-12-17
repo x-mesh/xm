@@ -6,6 +6,7 @@ import {
   ago, briefingPrompt, claudeProcesses, diffLines, lightReviewText, nativeKey, nativeName, nativeSession, ownSessionName, recentAddresses, socketPid, parseCommitCommand, parseDelivery, parseRelaySend, peerKey,
   sendArgv, sentRequestId, sessionRows, shortName, summarizeTranscript, transcriptPath,
 } from './parse'
+import type { Parsed } from './parse'
 import { ICON_SVG, LABEL, badgeCells, badgeColumns, cells, displayName, fit, labels, layoutFor, pad, providerOf, statusText } from './view'
 import type { Who } from './view'
 
@@ -213,10 +214,11 @@ async function nativeOpening($: EngineInterface, to: string, name: string, by: '
   try {
     let listed = await listClaude($, false)
     // A socket the cached listing does not know is a process started since; one
-    // whose sender names itself differently has a pid another session took over.
+    // whose sender names itself differently has a pid another session took over,
+    // and a sender that gives only its socket cannot be checked against the name at all.
     const cached = listed.isCached ? nativeSession(to, listed.processes) : null
-    const isRenamed = by === 'peer' && socketPid(nativeName(name)) === null && cached?.name !== nativeName(name)
-    if (listed.isCached && (!cached || isRenamed)) listed = await listClaude($, true)
+    const isUnverified = by === 'peer' && (socketPid(nativeName(name)) !== null || cached?.name !== nativeName(name))
+    if (listed.isCached && (!cached || isUnverified)) listed = await listClaude($, true)
     processes = listed.processes
   } catch {
     return unlistedOpening($, to, name, by)
@@ -233,8 +235,10 @@ async function nativeOpening($: EngineInterface, to: string, name: string, by: '
   }
 }
 
-function openingKey(peer: Peer, name: string): string {
-  return peer.kind === 'native' ? nativeKey(name) : peerKey(peer)
+async function deliveryOpening($: EngineInterface, parsed: Parsed): Promise<Opening> {
+  return parsed.peer?.kind === 'native'
+    ? nativeOpening($, parsed.peer.to, parsed.sender, 'peer')
+    : { key: parsed.peer ? peerKey(parsed.peer) : `unknown:${parsed.sender}`, name: parsed.sender, peer: parsed.peer, cwd: parsed.cwd }
 }
 
 // A peer's message is announced where the person is looking: a toast with its
@@ -267,8 +271,8 @@ async function record($: EngineInterface, opening: Opening, line: ChatLine) {
       cwd: base.cwd ?? opening.cwd ?? null,
       lines: [...[...base.lines, ...merged.flatMap(c => c.lines)].sort((a, b) => a.at - b.at), line].slice(-KEEP_LINES),
       addresses: recentAddresses([...(base.addresses ?? []), ...merged.flatMap(c => c.addresses ?? []), ...(opening.address ? [opening.address] : [])]),
-      // A line the person sent reads the conversation; one the pane sent on its own does not.
-      unread: line.by === 'peer' ? unread + 1 : line.auto ? unread : 0,
+      // A line the person sent reads the conversation; one the model or the pane sent on its own does not.
+      unread: line.by === 'peer' ? unread + 1 : line.by === 'me' && !line.auto ? 0 : unread,
     }
     return found ? rest.map(c => (c.key === opening.key ? next : c)) : [...rest, next]
   })
@@ -753,15 +757,11 @@ export const register: Register = (on, options) => {
     // The answer to an automatic review request stays in the pane: it was not
     // asked for by the model, and the person decides whether it goes in.
     if (parsed.inReplyTo && (await read($, quietRequests)).includes(parsed.inReplyTo)) {
-      const opening = parsed.peer ? { key: openingKey(parsed.peer, parsed.sender), name: parsed.sender, peer: parsed.peer, cwd: parsed.cwd } : { key: `native:${parsed.sender}`, name: parsed.sender, peer: null }
-      await record($, opening, { at: await $.clock.now(), by: 'peer', quiet: true, text: parsed.body })
+      await record($, await deliveryOpening($, parsed), { at: await $.clock.now(), by: 'peer', quiet: true, text: parsed.body })
       await update($, quietRequests, ids => ids.filter(id => id !== parsed.inReplyTo))
       return { consumed: 'auto review reply kept in the relay chat pane' }
     }
-    const opening: Opening = parsed.peer?.kind === 'native'
-      ? await nativeOpening($, parsed.peer.to, parsed.sender, 'peer')
-      : { key: parsed.peer ? peerKey(parsed.peer) : `unknown:${parsed.sender}`, name: parsed.sender, peer: parsed.peer, cwd: parsed.cwd }
-    await record($, opening, { at: await $.clock.now(), by: 'peer', text: parsed.body })
+    await record($, await deliveryOpening($, parsed), { at: await $.clock.now(), by: 'peer', text: parsed.body })
 
     return next(e)
   })
