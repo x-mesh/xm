@@ -39,7 +39,7 @@ description: Find local Claude sessions, running Codex sessions, or running AGY 
 
 | Invocation | Result |
 |---|---|
-| `/xm:relay` or `/xm:relay sessions [project]` | Overview: live Claude sessions, running Codex sessions, and running AGY conversations in separate sections |
+| `/xm:relay` or `/xm:relay sessions [project]` | Overview: this session's own address, then live Claude sessions, running Codex sessions, and running AGY conversations in separate sections |
 | `/xm:relay sessions [project] --provider claude\|codex\|agy` | Show only that provider's full candidate list |
 | `/xm:relay send <session> <message> [--provider claude\|codex\|agy]` | Send or queue the user's short message for one selected session |
 | `/xm:relay handoff <session> [topic] [--provider claude\|codex\|agy]` | Send or queue a concise current-work summary |
@@ -84,6 +84,14 @@ Every send returns a `request_id`; use `--request-id <uuid>` when the caller alr
 ## Overview listing (all providers)
 
 A bare `/xm:relay`, or `sessions` without `--provider`, asks the skill to list all three providers. The shell CLI keeps Codex as its default; run one explicit `sessions --provider` call for each provider. Claude and Codex delivery differ — a live Claude session receives a message now, Codex submits messages to its queue — so never merge them into one table.
+
+Open every listing — the overview and a `sessions --provider` listing — with one `This session` line above the first section, so the user can give this session's address to another session. Read the address from the environment. When the listing already runs a Bash call, put this line in that call:
+
+```bash
+printf 'codex=%s agy=%s claude=%s\n' "$CODEX_THREAD_ID" "$ANTIGRAVITY_CONVERSATION_ID" "$CLAUDE_CODE_SESSION_ID"
+```
+
+Use the first non-empty value in that order, which is the order the shell adapter uses for the sender address, and show it as `provider:<full-uuid>`. Never shorten the UUID. In Claude Code, also show the name that `ListAgents` reports for this session, labeled as the name for `SendMessage`; the bracketed tag beside that name is not the session UUID, so label the two apart. When all three values are empty, write that this session's address is unavailable. Never infer it from a name, working directory, or inventory position.
 
 1. Claude section first, labeled live. In Claude Code, build it with `ListAgents` under Claude recipients; in Codex, with `xm relay sessions --provider claude` under Sending from Codex to Claude.
 2. Codex section second, labeled running local CLI sessions, queued delivery. Never add saved threads, or daemon threads without a live CLI in their directory, to this list. Run `xm relay sessions` once for the full inventory. If the current checkout resolves to exactly one unarchived registry project by the canonical-path rule in Claude recipients step 4, or the user named a project, also run `xm relay sessions --project <id>`; both calls may share one Bash invocation.
