@@ -49,6 +49,7 @@ hand-maintained count went 181 lines stale (x-build was recorded as 411 while it
 | 138 | `x-wt/skills/wt/SKILL.md` | ✅ OK |
 | 136 | `x-dashboard/skills/dashboard/SKILL.md` | ✅ OK |
 | 122 | `xm/skills/later/SKILL.md` | ✅ OK |
+| 116 | `xm/skills/extreme/SKILL.md` | ✅ OK |
 | 96 | `x-recall/skills/recall/SKILL.md` | ✅ OK |
 | 59 | `xm/skills/local-fix/SKILL.md` | ✅ OK |
 | 57 | `x-remote/skills/remote/SKILL.md` | ✅ OK |

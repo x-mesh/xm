@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1798381319146,
+  "generatedAt": 1798646830085,
   "version": 3,
   "skills": [
     {
@@ -56,6 +56,17 @@
       "assetsSha256": "ba6854ca7e8164666c7c3586f1631573febdf839d706e8ef4b9970c2d1432781",
       "assetFiles": 17,
       "assetBytes": 65446
+    },
+    {
+      "plugin": "extreme",
+      "sha256": "31431af9bb3694cd38ff77bd6aeffde0c0ae55abb4d82ad60ba6296aa33b495e",
+      "bytes": 7884,
+      "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "referenceFiles": 0,
+      "referenceBytes": 0,
+      "assetsSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "assetFiles": 0,
+      "assetBytes": 0
     },
     {
       "plugin": "gate",
