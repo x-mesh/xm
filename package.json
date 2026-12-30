@@ -4,7 +4,7 @@
   "description": "x-mesh agent toolkit for Claude Code — project harness, strategy orchestration, and more",
   "type": "module",
   "scripts": {
-    "test": "bun test",
+    "test": "node scripts/test-parallel.mjs",
     "bench:routing": "node scripts/benchmark-adaptive-routing.mjs",
     "sync": "bash scripts/sync-bundle.sh",
     "verify": "bun test && bash scripts/sync-bundle.sh --check",
