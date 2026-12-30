@@ -56,7 +56,7 @@ export function judge(bestTimes, candidateTimes) {
 export function parseGoal(raw) {
   const match = /^(\d+(?:\.\d+)?)x$/i.exec(raw ?? '');
   const goal = match ? Number(match[1]) : NaN;
-  if (!(goal > 1)) throw new UsageError('--goal must be a multiplier above 1, such as 100x');
+  if (!Number.isFinite(goal) || goal <= 1) throw new UsageError('--goal must be a multiplier above 1, such as 100x');
   return goal;
 }
 
@@ -117,14 +117,25 @@ function runShell(command, timeout) {
   return { ok: false, ms, error: `${cause}: ${command}\n${tail(result)}` };
 }
 
+/** An error when a command moved HEAD or left changes, because the result then no longer describes the commit. */
+function changedSince(commit) {
+  try {
+    return cleanHead() === commit ? null : 'the command moved HEAD';
+  } catch (error) {
+    return `the command changed the working tree; ${error.message}`;
+  }
+}
+
 /** Times the command and checks each run. The check is not part of the time. */
-function timeRuns(run) {
+function timeRuns(run, commit) {
   const times = [];
   for (let i = 0; i < run.runs; i++) {
     const measured = runShell(run.measure, run.timeout_ms);
     if (!measured.ok) return { ok: false, times, error: `measure run ${i + 1} failed, ${measured.error}` };
     const checked = runShell(run.check, run.timeout_ms);
     if (!checked.ok) return { ok: false, times, error: `check after run ${i + 1} failed, ${checked.error}` };
+    const changed = changedSince(commit);
+    if (changed) return { ok: false, times, error: `run ${i + 1} is not valid: ${changed}` };
     times.push(Math.round(measured.ms));
   }
   return { ok: true, times };
@@ -176,7 +187,7 @@ function init(args) {
   if (spawnSync('git', ['check-ignore', '-q', join(storeDir(), 'run.json')]).status !== 0) throw new Error('add .xm/ to .gitignore first; run records must stay outside the attempt commits');
   const commit = cleanHead();
   run.protected_sha256 = protectedDigest(run.protect);
-  const timed = timeRuns(run);
+  const timed = timeRuns(run, commit);
   if (!timed.ok) throw new Error(`the baseline is not valid: ${timed.error}`);
   run.baseline = { commit, times: timed.times };
   run.best = run.baseline;
@@ -195,15 +206,16 @@ function measure(args) {
   if (protectedDigest(run.protect) !== run.protected_sha256) {
     Object.assign(attempt, { verdict: 'revert', reason: `a protected path changed: ${run.protect.join(', ')}` });
   } else {
-    const timed = timeRuns(run);
+    const timed = timeRuns(run, commit);
     const verdict = timed.ok ? judge(run.best.times, timed.times) : { keep: false, reason: timed.error };
     Object.assign(attempt, { times: timed.times, verdict: verdict.keep ? 'keep' : 'revert', reason: verdict.reason });
   }
+  // Restoring the tree also undoes a merge commit, which `git revert` refuses without a mainline.
   const previousBest = run.best.commit;
   if (attempt.verdict === 'keep') run.best = { commit, times: attempt.times };
   run.attempts.push(attempt);
   save(run);
-  const revert = attempt.verdict === 'revert' ? { revert_command: `git revert --no-edit ${previousBest}..HEAD` } : {};
+  const revert = attempt.verdict === 'revert' ? { revert_command: `git restore --source=${previousBest} --staged --worktree ':/' && git commit --allow-empty -m 'revert: restore ${previousBest.slice(0, 8)}'` } : {};
   return { code: attempt.verdict === 'keep' ? 0 : 3, result: { attempt, ...revert, ...summarize(run) } };
 }
 
@@ -211,13 +223,14 @@ function audit(args) {
   const flags = parseArgs(args, ['cmd', 'id', 'json']);
   required(flags, ['cmd']);
   const run = load(flags.id);
-  cleanHead();
+  const head = cleanHead();
   // After a revert HEAD is a new commit with the best commit's tree, so compare trees, not ids.
   if (git(['rev-parse', 'HEAD^{tree}']) !== git(['rev-parse', `${run.best.commit}^{tree}`])) throw new Error(`HEAD does not match the best commit ${run.best.commit}; revert the rejected attempts first`);
   const checked = runShell(flags.cmd, run.timeout_ms);
-  run.audit = { commit: run.best.commit, cmd: flags.cmd, ok: checked.ok, ...(checked.ok ? {} : { error: checked.error }) };
+  const error = checked.ok ? changedSince(head) : checked.error;
+  run.audit = { commit: run.best.commit, cmd: flags.cmd, ok: !error, ...(error ? { error } : {}) };
   save(run);
-  return { code: checked.ok ? 0 : 3, result: { audit_result: run.audit, ...summarize(run) } };
+  return { code: error ? 3 : 0, result: { audit_result: run.audit, ...summarize(run) } };
 }
 
 function status(args) {

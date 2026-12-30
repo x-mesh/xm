@@ -52,7 +52,7 @@ describe('judge', () => {
 
 test('parseGoal accepts only a multiplier above 1', () => {
   expect(parseGoal('100x')).toBe(100);
-  for (const bad of ['100', '1x', '0x', 'fast', undefined]) expect(() => parseGoal(bad)).toThrow('--goal');
+  for (const bad of ['100', '1x', '0x', 'fast', `${'9'.repeat(400)}x`, undefined]) expect(() => parseGoal(bad)).toThrow('--goal');
 });
 
 test('three rejected attempts in a row end the loop with an audit', () => {
@@ -94,6 +94,30 @@ describe('xm extreme', () => {
     const measured = xme('measure', '--note', 'edited the check');
     expect(measured.code).toBe(3);
     expect(measured.json.attempt).toMatchObject({ times: [], reason: 'a protected path changed: check.js' });
+  }, 20_000);
+
+  test('rejects a run whose command edits a tracked file', () => {
+    init('--runs', '1');
+    commit({ 'work.js': `${work(0)}require('fs').appendFileSync('check.js', '// edited');\n` });
+    const measured = xme('measure', '--note', 'edits the check while running');
+    expect(measured.code).toBe(3);
+    expect(measured.json.attempt.reason).toContain('the command changed the working tree');
+  }, 20_000);
+
+  test('the revert command restores the best tree after a merge commit', () => {
+    init('--runs', '1');
+    const best = git('rev-parse', 'HEAD^{tree}');
+    const main = git('branch', '--show-current');
+    git('checkout', '-qb', 'side');
+    commit({ 'added.js': '' });
+    git('checkout', '-q', main);
+    commit({ 'work.js': work(0, 'wrong') });
+    git('merge', '-q', '--no-edit', 'side');
+    const measured = xme('measure', '--note', 'merged attempt');
+    expect(measured.code).toBe(3);
+    expect(spawnSync(measured.json.revert_command, { cwd: repo, shell: true }).status).toBe(0);
+    expect(git('rev-parse', 'HEAD^{tree}')).toBe(best);
+    expect(xme('audit', '--cmd', 'true').code).toBe(0);
   }, 20_000);
 
   test('refuses uncommitted work, an unchanged HEAD, and an invalid baseline', () => {

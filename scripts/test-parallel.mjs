@@ -6,9 +6,10 @@
  * cores idle. The summary keeps the format of `bun test`.
  *
  * Usage: node scripts/test-parallel.mjs [--jobs N] [--timeout MS] [--reporter=junit --reporter-outfile=FILE]
+ * Any other argument, such as a test file or --watch, hands the whole command line to `bun test`.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,12 +52,17 @@ const QUIET = {
   'test/x-review-lifecycle.test.mjs': ['xm review executable lifecycle executes one planner wave concurrently', 'xm review executable lifecycle runs bounded waves sequentially'],
 };
 
-const { values: options } = parseArgs({
-  options: { jobs: { type: 'string' }, timeout: { type: 'string', default: String(DEFAULT_TIMEOUT_MS) }, reporter: { type: 'string' }, 'reporter-outfile': { type: 'string' } },
-});
+const OPTIONS = { jobs: { type: 'string' }, timeout: { type: 'string', default: String(DEFAULT_TIMEOUT_MS) }, reporter: { type: 'string' }, 'reporter-outfile': { type: 'string' } };
+const { values: options, positionals } = parseArgs({ options: OPTIONS, strict: false, allowPositionals: true });
+const isFullRun = !positionals.length && Object.keys(options).every((name) => name in OPTIONS)
+  && (!options.reporter || (options.reporter === 'junit' && options['reporter-outfile']));
+if (!isFullRun) {
+  const direct = spawnSync('bun', ['test', ...process.argv.slice(2)], { stdio: 'inherit' });
+  if (direct.error) throw direct.error;
+  process.exit(direct.status ?? 1);
+}
 const jobs = options.jobs === undefined ? availableParallelism() : Number(options.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error('--jobs must be a positive integer');
-if (options.reporter && (options.reporter !== 'junit' || !options['reporter-outfile'])) throw new Error('only --reporter=junit with --reporter-outfile is supported');
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -81,10 +87,11 @@ function splitFile(file) {
 function discover() {
   const listed = spawnSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' });
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
-  const files = listed.stdout.split('\n').filter((file) => TEST_FILE.test(file) && !file.startsWith(IGNORED));
+  // The index still lists a file that was deleted or renamed but not staged.
+  const files = listed.stdout.split('\n').filter((file) => TEST_FILE.test(file) && !file.startsWith(IGNORED) && existsSync(join(ROOT, file)));
   const serial = files.filter((file) => file.startsWith(SERIAL_DIR));
   const missing = Object.keys({ ...SHARDS, ...TOGETHER, ...QUIET }).filter((file) => !files.includes(file));
-  if (missing.length) throw new Error(`the run plan names files that do not exist: ${missing.join(', ')}`);
+  if (missing.length) process.stderr.write(`⚠ scripts/test-parallel.mjs names test files that do not exist: ${missing.join(', ')}\n`);
   const groups = files.filter((file) => !file.startsWith(SERIAL_DIR)).flatMap(splitFile);
   if (serial.length) groups.push({ files: serial });
   // Longest first: the known slow files, then by size as an estimate.
