@@ -202,7 +202,8 @@ If the skill references a plugin CLI, the SKILL.md **MUST** instruct the agent t
 ## Testing
 
 ```bash
-bun test                    # run all tests
+bun run test                # run all tests in parallel processes (scripts/test-parallel.mjs)
+bun test                    # run all tests in one process (about 13 minutes)
 bun test test/cost-core.test.mjs   # run one test file
 ```
 
@@ -270,7 +271,7 @@ Each `task_complete` event records `model`, `role`, `cost_usd`, `cost_source`, `
 | `x-solver/skills/solver/SKILL.md` | Source | **YES** |
 | `xm/skills/solver/SKILL.md` | Marketplace copy | **NO** |
 
-This applies to every plugin that `scripts/sync-bundle.sh` mirrors into `xm/skills/` (the plugin loop under `=== Syncing SKILL.md files ===` is the source of truth; 18 `x-*/skills/*/SKILL.md` sources at present). Skills that exist only under `xm/skills/` (batch, handoff, handon, inbox, kit, land, later, local-fix, mutate, ship, toss, write, writing-muse) are xm-native and are edited in place.
+This applies to every plugin that `scripts/sync-bundle.sh` mirrors into `xm/skills/` (the plugin loop under `=== Syncing SKILL.md files ===` is the source of truth; 18 `x-*/skills/*/SKILL.md` sources at present). Skills that exist only under `xm/skills/` (batch, extreme, handoff, handon, inbox, kit, land, later, local-fix, mutate, ship, toss, write, writing-muse) are xm-native and are edited in place.
 
 **Enforcement:** `.claude/hooks/block-marketplace-copy.mjs` is wired as a PreToolUse hook in `.claude/settings.json` and will deny any Edit/Write/MultiEdit/NotebookEdit targeting a marketplace copy. If you see a block, follow the source path in the error message and re-run `scripts/sync-bundle.sh` when done. The hook mirrors the protected set from `scripts/sync-bundle.sh`, so keep them in lockstep when adding new synced files.
 

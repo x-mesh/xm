@@ -1,0 +1,147 @@
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { judge, parseGoal, summarize } from '../xm/lib/x-extreme-cli.mjs';
+
+const CLI = join(import.meta.dir, '..', 'xm', 'lib', 'x-extreme-cli.mjs');
+const roots = [];
+let repo;
+
+const git = (...args) => {
+  const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(result.stderr);
+  return result.stdout.trim();
+};
+const xme = (...args) => {
+  const result = spawnSync('node', [CLI, ...args, '--json'], { cwd: repo, encoding: 'utf8' });
+  return { code: result.status, stderr: result.stderr, json: result.stdout ? JSON.parse(result.stdout) : null };
+};
+const commit = (files, message = 'attempt') => {
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(repo, name), text);
+  git('add', '-A');
+  git('commit', '-qm', message);
+};
+const work = (ms, value = 'right') => `setTimeout(() => require('fs').writeFileSync('.xm/out', '${value}'), ${ms});\n`;
+const init = (...extra) => xme('init', '--target', 'work', '--goal', '2x', '--measure', 'mkdir -p .xm && node work.js', '--check', 'node check.js', '--protect', 'check.js', ...extra);
+
+beforeEach(() => {
+  repo = mkdtempSync(join(tmpdir(), 'xm-extreme-'));
+  roots.push(repo);
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'test');
+  commit({ '.gitignore': '.xm/\n', 'work.js': work(0), 'check.js': "process.exit(require('fs').readFileSync('.xm/out', 'utf8') === 'right' ? 0 : 1);\n" }, 'base');
+});
+afterAll(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
+
+describe('judge', () => {
+  test('keeps a candidate whose every run beats the best', () => {
+    expect(judge([100, 104, 110], [50, 52, 60]).keep).toBe(true);
+  });
+  test('rejects overlapping runs even when the median improves', () => {
+    expect(judge([100, 104, 110], [80, 82, 101]).keep).toBe(false);
+  });
+  test('needs a larger gain when there is only one run', () => {
+    expect(judge([100], [80]).keep).toBe(false);
+    expect(judge([100], [60]).keep).toBe(true);
+  });
+});
+
+test('parseGoal accepts only a multiplier above 1', () => {
+  expect(parseGoal('100x')).toBe(100);
+  for (const bad of ['100', '1x', '0x', 'fast', `${'9'.repeat(400)}x`, undefined]) expect(() => parseGoal(bad)).toThrow('--goal');
+});
+
+test('three rejected attempts in a row end the loop with an audit', () => {
+  const best = { commit: 'a', times: [100] };
+  const run = { goal: 100, baseline: best, best, attempts: [{ verdict: 'revert' }, { verdict: 'revert' }] };
+  expect(summarize(run).next).toBe('continue');
+  run.attempts.push({ verdict: 'revert' });
+  expect(summarize(run).next).toBe('audit');
+  run.audit = { commit: 'a', ok: true };
+  expect(summarize(run).next).toBe('stop');
+});
+
+describe('xm extreme', () => {
+  test('keeps a faster commit, then audits it', () => {
+    commit({ 'work.js': work(4000) }, 'slow base');
+    expect(init('--runs', '1').code).toBe(0);
+    commit({ 'work.js': work(0) });
+    const measured = xme('measure', '--note', 'no wait');
+    expect(measured.code).toBe(0);
+    expect(measured.json).toMatchObject({ goal_met: true, next: 'audit', best_commit: git('rev-parse', 'HEAD') });
+    expect(xme('audit', '--cmd', 'exit 1')).toMatchObject({ code: 3, json: { audit: 'failed' } });
+    expect(xme('audit', '--cmd', 'true')).toMatchObject({ code: 0, json: { audit: 'passed', next: 'stop' } });
+  }, 20_000);
+
+  test('rejects a faster commit with a wrong result, and audit accepts the reverted tree', () => {
+    init('--runs', '1');
+    commit({ 'work.js': work(0, 'wrong') });
+    const measured = xme('measure', '--note', 'wrong result');
+    expect(measured.code).toBe(3);
+    expect(measured.json.attempt.reason).toContain('check after run 1 failed');
+    expect(xme('audit', '--cmd', 'true').stderr).toContain('revert the rejected attempts first');
+    expect(spawnSync(measured.json.revert_command, { cwd: repo, shell: true }).status).toBe(0);
+    expect(xme('audit', '--cmd', 'true').code).toBe(0);
+  }, 20_000);
+
+  test('rejects a commit that edits a protected path without timing it', () => {
+    init('--runs', '1');
+    commit({ 'work.js': work(0, 'wrong'), 'check.js': 'process.exit(0);\n' });
+    const measured = xme('measure', '--note', 'edited the check');
+    expect(measured.code).toBe(3);
+    expect(measured.json.attempt).toMatchObject({ times: [], reason: 'a protected path changed: check.js' });
+  }, 20_000);
+
+  test('rejects a run whose command edits a tracked file', () => {
+    init('--runs', '1');
+    commit({ 'work.js': `${work(0)}require('fs').appendFileSync('check.js', '// edited');\n` });
+    const measured = xme('measure', '--note', 'edits the check while running');
+    expect(measured.code).toBe(3);
+    expect(measured.json.attempt.reason).toContain('the command changed the working tree');
+  }, 20_000);
+
+  test('the revert command restores the best tree after a merge commit and keeps uncommitted work', () => {
+    init('--runs', '1');
+    const best = git('rev-parse', 'HEAD^{tree}');
+    const main = git('branch', '--show-current');
+    git('checkout', '-qb', 'side');
+    commit({ 'added.js': '' });
+    git('checkout', '-q', main);
+    commit({ 'work.js': work(0, 'wrong') });
+    git('merge', '-q', '--no-edit', 'side');
+    const measured = xme('measure', '--note', 'merged attempt');
+    expect(measured.code).toBe(3);
+    const revert = () => spawnSync(measured.json.revert_command, { cwd: repo, shell: true }).status;
+    writeFileSync(join(repo, 'work.js'), 'unsaved work');
+    expect(revert()).toBe(1);
+    expect(readFileSync(join(repo, 'work.js'), 'utf8')).toBe('unsaved work');
+    git('checkout', '--', 'work.js');
+    expect(revert()).toBe(0);
+    expect(git('rev-parse', 'HEAD^{tree}')).toBe(best);
+    expect(xme('audit', '--cmd', 'true').code).toBe(0);
+  }, 20_000);
+
+  test('refuses uncommitted work, an unchanged HEAD, and an invalid baseline', () => {
+    init('--runs', '1');
+    expect(xme('measure', '--note', 'same').stderr).toContain('current best commit');
+    writeFileSync(join(repo, 'work.js'), work(1));
+    expect(xme('measure', '--note', 'dirty').stderr).toContain('uncommitted changes');
+    commit({ 'work.js': work(0, 'wrong') });
+    expect(init().stderr).toContain('the baseline is not valid');
+  }, 20_000);
+
+  test('refuses a repository that tracks .xm', () => {
+    commit({ '.gitignore': '' });
+    expect(init().stderr).toContain('add .xm/ to .gitignore');
+  });
+
+  test('reports usage errors with exit code 2', () => {
+    expect(xme('init', '--target', 'x').code).toBe(2);
+    expect(xme('measure', '--nope').code).toBe(2);
+    expect(xme('launch').code).toBe(2);
+  });
+});
