@@ -202,7 +202,8 @@ If the skill references a plugin CLI, the SKILL.md **MUST** instruct the agent t
 ## Testing
 
 ```bash
-bun test                    # run all tests
+bun run test                # run all tests in parallel processes (scripts/test-parallel.mjs)
+bun test                    # run all tests in one process (about 13 minutes)
 bun test test/cost-core.test.mjs   # run one test file
 ```
 
