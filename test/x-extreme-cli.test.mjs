@@ -4,7 +4,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { judge, parseGoal, summarize } from '../xm/lib/x-extreme-cli.mjs';
+import { judge, parseGoal, parseReduction, summarize } from '../xm/lib/x-extreme-cli.mjs';
+import { tokensIn } from '../xm/lib/x-extreme/count.mjs';
+import { judgeBreak, parseReport } from '../xm/lib/x-extreme/evidence.mjs';
 
 const CLI = join(import.meta.dir, '..', 'xm', 'lib', 'x-extreme-cli.mjs');
 const roots = [];
@@ -143,5 +145,109 @@ describe('xm extreme', () => {
     expect(xme('init', '--target', 'x').code).toBe(2);
     expect(xme('measure', '--nope').code).toBe(2);
     expect(xme('launch').code).toBe(2);
+  });
+});
+
+describe('smaller', () => {
+  const start = () => xme('init', '--mode', 'smaller', '--target', 'app', '--goal', '50%', '--scope', 'app.js', '--check', 'node check.js', '--protect', 'check.js');
+  const long = 'const a = 1;\nconst b = 2;\nconst c = a + b;\nmodule.exports = c;\n';
+  beforeEach(() => commit({ 'app.js': long, 'check.js': "process.exit(require('./app.js') === 3 ? 0 : 1);\n" }));
+
+  test('the count ignores names, line breaks, and comments, but not text inside strings', () => {
+    expect(tokensIn('const total = 1; // note\n/* more */')).toBe(tokensIn('const t=1;'));
+    expect(tokensIn('x("http://a")')).toBeGreaterThan(tokensIn('x("a")'));
+    expect(tokensIn('run a # note', '.sh')).toBe(2);
+    expect(tokensIn('echo $#', '.sh')).toBe(3);
+  });
+  test('parseReduction accepts only a percentage between 0 and 100', () => {
+    expect(parseReduction('50%')).toBe(0.5);
+    for (const bad of ['50', '0%', '100%', '2x', undefined]) expect(() => parseReduction(bad)).toThrow('--goal');
+  });
+  test('keeps fewer tokens and rejects a wrong result', () => {
+    expect(start().code).toBe(0);
+    commit({ 'app.js': 'module.exports = 3;\n' });
+    expect(xme('measure', '--note', 'constant')).toMatchObject({ code: 0, json: { goal_met: true, next: 'audit' } });
+    commit({ 'app.js': '' });
+    expect(xme('measure', '--note', 'empty').json.attempt.reason).toContain('check failed');
+  }, 20_000);
+  test('code moved out of the scope still counts', () => {
+    start();
+    commit({ 'app.js': "module.exports = require('./moved.js');\n", 'moved.js': long });
+    const measured = xme('measure', '--note', 'moved');
+    expect(measured.code).toBe(3);
+    expect(measured.json.attempt.reason).toContain('did not go down');
+  }, 20_000);
+});
+
+describe('break', () => {
+  test('needs three hits and a clean control', () => {
+    expect(judgeBreak({ hits: 3, controlFailures: 0 }).verdict).toBe('reproduced');
+    expect(judgeBreak({ hits: 2, controlFailures: 0 }).verdict).toBe('unconfirmed');
+    expect(judgeBreak({ hits: 10, controlFailures: 1 }).verdict).toBe('unconfirmed');
+  });
+  test('records the verdict of each claim', () => {
+    xme('open', '--mode', 'break', '--target', 'app');
+    const claim = (stress, control) => xme('try', '--claim', 'c', '--stress', stress, '--control', control, '--expect', 'LOST', '--runs', '3');
+    expect(claim('echo LOST; exit 1', 'true')).toMatchObject({ code: 0, json: { claim: { verdict: 'reproduced' } } });
+    expect(claim('echo LOST; exit 1', 'exit 1')).toMatchObject({ code: 3, json: { claim: { verdict: 'unconfirmed' } } });
+    expect(claim('echo other; exit 1', 'true').json.claim.evidence).toMatchObject({ hits: 0, other_failures: 3 });
+    expect(xme('status').json.verdicts).toEqual({ reproduced: 1, unconfirmed: 2 });
+    expect(xme('measure', '--note', 'x')).toMatchObject({ code: 2 });
+  }, 20_000);
+});
+
+describe('bugs', () => {
+  const property = (body) => `const abs = require('./abs.js');\n${body}\n`;
+  const attempt = (fix) => xme('try', '--case', fix, '--tests', 'prop.js', '--cmd', 'node prop.js', '--expect', 'PROPERTY');
+  test('accepts only a test that fails on the bug for the stated reason', () => {
+    commit({ 'abs.js': 'module.exports = (n) => n;\n' }, 'feature');
+    commit({ 'abs.js': 'module.exports = (n) => (n < 0 ? -n : n);\n' }, 'fix abs');
+    const fix = git('rev-parse', 'HEAD');
+    expect(xme('open', '--mode', 'bugs', '--target', 'abs', '--case', fix).json.open_cases).toEqual([fix]);
+    commit({ 'prop.js': property('') });
+    expect(attempt(fix).json.claim.reason).toContain('passes on the code before the fix');
+    commit({ 'prop.js': property("if (abs(-1) !== 1) throw new Error('load');") });
+    expect(attempt(fix).json.claim.reason).toContain('without the expected text');
+    commit({ 'prop.js': property("for (let n = -9; n < 9; n++) if (abs(n) < 0) { console.log('PROPERTY', n); process.exit(1); }") });
+    expect(attempt(fix)).toMatchObject({ code: 0, json: { claim: { verdict: 'caught' }, caught: 1, open_cases: [] } });
+    expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+  }, 20_000);
+});
+
+describe('prove', () => {
+  const checker = `const f = require('./clamp.js');
+let checked = 0, counterexample = null;
+for (let n = -5; n < 5 && counterexample === null; n++) { checked++; if (f(n) < 0) counterexample = n; }
+console.log(JSON.stringify({ checked, counterexample }));
+process.exit(counterexample === null ? 0 : 1);
+`;
+  const claim = (domain, patch = '.xm/broken.patch') => xme('try', '--claim', 'never negative', '--domain', domain, '--cmd', 'node verify.js', '--checker', 'verify.js', '--broken', patch);
+  const breakWith = (file, text) => {
+    writeFileSync(join(repo, file), text);
+    writeFileSync(join(repo, '.xm', 'broken.patch'), `${git('diff')}\n`);
+    git('checkout', '--', file);
+  };
+  beforeEach(() => {
+    commit({ 'clamp.js': 'module.exports = (n) => Math.max(0, n);\n', 'verify.js': checker });
+    xme('open', '--mode', 'prove', '--target', 'clamp');
+  });
+
+  test('proves a full domain only when the checker catches a broken version', () => {
+    breakWith('clamp.js', 'module.exports = (n) => n;\n');
+    expect(claim('10')).toMatchObject({ code: 0, json: { claim: { verdict: 'proved' } } });
+    expect(claim('11').json.claim).toMatchObject({ verdict: 'unproven', reason: 'the checker covered 10 of 11 cases' });
+    breakWith('clamp.js', 'module.exports = (n) => Math.max(1, n);\n');
+    expect(claim('10').json.claim.reason).toContain('its pass proves nothing');
+    breakWith('verify.js', '');
+    expect(claim('10').stderr).toContain('edits the checker');
+  }, 20_000);
+  test('reports a repeatable counterexample', () => {
+    breakWith('clamp.js', 'module.exports = (n) => n;\n');
+    commit({ 'clamp.js': 'module.exports = (n) => n;\n' });
+    expect(claim('10')).toMatchObject({ code: 0, json: { claim: { verdict: 'counterexample', evidence: { counterexample: -5 } } } });
+  }, 20_000);
+  test('parseReport takes the last report line', () => {
+    expect(parseReport('log\n{"checked":1,"counterexample":null}\nnull\ndone')).toEqual({ checked: 1, counterexample: null });
+    expect(parseReport('{"checked":1}')).toBeNull();
   });
 });

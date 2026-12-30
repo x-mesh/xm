@@ -6,6 +6,7 @@
  * right-skewed, because background load only ever slows a run down.
  */
 import { judge } from '../xm/lib/x-extreme-cli.mjs';
+import { judgeBreak } from '../xm/lib/x-extreme/evidence.mjs';
 
 let seed = 42;
 const random = () => {
@@ -29,3 +30,24 @@ for (const runs of [1, 3, 5]) {
   }
 }
 console.table(rows);
+
+/**
+ * The break rule. falseReproduced: the worst rate over tests that fail equally
+ * often with and without the stress. The other columns: a real defect that fails
+ * at the stated rate under stress and never in the control run.
+ */
+const count = (runs, probability) => Array.from({ length: runs }, random).filter((value) => value < probability).length;
+const reproduced = (runs, stressRate, controlRate) => {
+  let total = 0;
+  for (let i = 0; i < TRIALS; i++) {
+    if (judgeBreak({ hits: count(runs, stressRate), controlFailures: count(runs, controlRate) }).verdict === 'reproduced') total++;
+  }
+  return total / TRIALS;
+};
+const percent = (value) => `${(value * 100).toFixed(1)}%`;
+const breakRows = [];
+for (const runs of [3, 10, 30, 100]) {
+  const flaky = [0.01, 0.015, 0.02, 0.03, 0.05, 0.07, 0.1, 0.15, 0.2, 0.3, 0.5].map((rate) => reproduced(runs, rate, rate));
+  breakRows.push({ runs, falseReproduced: percent(Math.max(...flaky)), 'real 10%': percent(reproduced(runs, 0.1, 0)), 'real 30%': percent(reproduced(runs, 0.3, 0)), 'real 50%': percent(reproduced(runs, 0.5, 0)), 'real 100%': percent(reproduced(runs, 1, 0)) });
+}
+console.table(breakRows);

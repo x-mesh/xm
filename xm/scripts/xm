@@ -1373,7 +1373,8 @@ Commands:
   solver <subcmd>                     Structured problem solving
   relay sessions|send|chat            List live sessions, send messages, or pick recipients
   local-fix <project> ...             Prepare an audited target-project worktree fix
-  extreme init|measure|audit|status   Time committed attempts and decide keep or revert
+  extreme init|measure|audit|status   Score committed attempts (faster, smaller) and decide keep or revert
+  extreme open|try|status             Test claims (break, bugs, prove) and record the verdict
   score --parts ... --weights ...     Compute weighted score (shared utility)
   install [--target T] [--global]     Install xm SKILLs into Cursor/Codex/Kiro/Antigravity/OpenCode
   install --list-installed            List all installed manifests as JSON
