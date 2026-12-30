@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -21,6 +21,13 @@ beforeEach(() => {
   spawnSync('git', ['add', '-A'], { cwd: repo });
 });
 afterEach(() => rmSync(repo, { recursive: true, force: true }));
+
+test('the run plan names only test files that exist', () => {
+  const root = join(import.meta.dir, '..');
+  const named = readFileSync(join(root, 'scripts', 'test-parallel.mjs'), 'utf8').match(/^  '[^']+\.test\.mjs'/gm).map((line) => line.trim().slice(1, -1));
+  expect(named.length).toBeGreaterThan(0);
+  expect(named.filter((file) => !existsSync(join(root, file)))).toEqual([]);
+});
 
 test('runs every file and fails when one test fails', () => {
   expect(run()).toMatchObject({ code: 0, output: expect.stringContaining('Ran 2 tests across 2 files.') });

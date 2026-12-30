@@ -211,11 +211,12 @@ function measure(args) {
     Object.assign(attempt, { times: timed.times, verdict: verdict.keep ? 'keep' : 'revert', reason: verdict.reason });
   }
   // Restoring the tree also undoes a merge commit, which `git revert` refuses without a mainline.
+  // The command stops on uncommitted work, because the restore would overwrite it.
   const previousBest = run.best.commit;
   if (attempt.verdict === 'keep') run.best = { commit, times: attempt.times };
   run.attempts.push(attempt);
   save(run);
-  const revert = attempt.verdict === 'revert' ? { revert_command: `git restore --source=${previousBest} --staged --worktree ':/' && git commit --allow-empty -m 'revert: restore ${previousBest.slice(0, 8)}'` } : {};
+  const revert = attempt.verdict === 'revert' ? { revert_command: `{ git diff --quiet HEAD || { echo 'uncommitted changes: commit or discard them first' >&2; false; }; } && git restore --source=${previousBest} --staged --worktree ':/' && git commit --allow-empty -m 'revert: restore ${previousBest.slice(0, 8)}'` } : {};
   return { code: attempt.verdict === 'keep' ? 0 : 3, result: { attempt, ...revert, ...summarize(run) } };
 }
 

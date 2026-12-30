@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -104,7 +104,7 @@ describe('xm extreme', () => {
     expect(measured.json.attempt.reason).toContain('the command changed the working tree');
   }, 20_000);
 
-  test('the revert command restores the best tree after a merge commit', () => {
+  test('the revert command restores the best tree after a merge commit and keeps uncommitted work', () => {
     init('--runs', '1');
     const best = git('rev-parse', 'HEAD^{tree}');
     const main = git('branch', '--show-current');
@@ -115,7 +115,12 @@ describe('xm extreme', () => {
     git('merge', '-q', '--no-edit', 'side');
     const measured = xme('measure', '--note', 'merged attempt');
     expect(measured.code).toBe(3);
-    expect(spawnSync(measured.json.revert_command, { cwd: repo, shell: true }).status).toBe(0);
+    const revert = () => spawnSync(measured.json.revert_command, { cwd: repo, shell: true }).status;
+    writeFileSync(join(repo, 'work.js'), 'unsaved work');
+    expect(revert()).toBe(1);
+    expect(readFileSync(join(repo, 'work.js'), 'utf8')).toBe('unsaved work');
+    git('checkout', '--', 'work.js');
+    expect(revert()).toBe(0);
     expect(git('rev-parse', 'HEAD^{tree}')).toBe(best);
     expect(xme('audit', '--cmd', 'true').code).toBe(0);
   }, 20_000);
