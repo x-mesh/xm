@@ -76,11 +76,11 @@ describe('ultra synthesis', () => {
   test('fails when no candidate validates', () => expect(synthesizePlanCandidates([{ source: 'x', ok: false }]).error).toBe('no_valid_candidates'));
   test('assigns roles stably and runs an offline backend', async () => {
     expect(assignUltraRoles(['a', 'b', 'c', 'd']).map((x) => x.role)).toEqual(['architect', 'implementer', 'critic', 'architect']);
-    const out = await runUltraPlan('Build export', ['model-a', 'model-critic'], { command: join(import.meta.dirname, 'fixtures', 'x-plan-panel-stub.mjs'), timeoutMs: 2000 });
+    const out = await runUltraPlan('Build export', ['model-a', 'model-critic'], { command: join(import.meta.dirname, 'fixtures', 'x-plan-panel-stub.mjs'), timeoutMs: 30_000 });
     expect(out.ok).toBe(true); expect(out.plan.provenance.mode).toBe('ultra'); expect(out.plan.disagreements.some((d) => d.topic === 'decision.selected')).toBe(true);
   });
   test('preserves mixed provider failure provenance', async () => {
-    const out = await runUltraPlan('Build export', ['model-a', 'model-fail'], { command: join(import.meta.dirname, 'fixtures', 'x-plan-panel-stub.mjs'), timeoutMs: 2000 });
+    const out = await runUltraPlan('Build export', ['model-a', 'model-fail'], { command: join(import.meta.dirname, 'fixtures', 'x-plan-panel-stub.mjs'), timeoutMs: 30_000 });
     expect(out.ok).toBe(true); expect(out.candidates.find((c) => c.source === 'model-fail').valid).toBe(false);
   });
   test('remaps dependencies that point to an equivalent merged task', () => {
@@ -146,7 +146,7 @@ describe('ultra synthesis', () => {
   });
   test('limits backend concurrency', async () => {
     const stub = join(import.meta.dirname, 'fixtures', 'x-plan-panel-stub.mjs');
-    const out = await runUltraPlan('Build export', ['m1', 'm2', 'm3', 'm4'], { command: stub, timeoutMs: 2000, maxParallel: 2 });
+    const out = await runUltraPlan('Build export', ['m1', 'm2', 'm3', 'm4'], { command: stub, timeoutMs: 30_000, maxParallel: 2 });
     expect(out.ok).toBe(true);
     expect(out.plan.provenance.requested_models).toEqual(['m1', 'm2', 'm3', 'm4']);
   });

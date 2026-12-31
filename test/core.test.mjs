@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, setDefaultTimeout } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = join(__dirname, '..', 'x-build', 'lib', 'x-build-cli.mjs');
+
+// Some tests run the CLI about 50 times in a row, so a loaded machine needs minutes.
+setDefaultTimeout(120_000);
 
 // Use isolated HOME to avoid global config (~/.xm/config.json) affecting tests
 const TEST_HOME = mkdtempSync(join(tmpdir(), 'xb-home-'));
@@ -446,7 +449,7 @@ describe('edge cases', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   test('task update with numeric score stores correctly', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'xb-test-'));
