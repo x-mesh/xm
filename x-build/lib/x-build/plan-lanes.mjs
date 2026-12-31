@@ -1,4 +1,4 @@
-/** Lane mode of `xm build progress`: each task that can run beside another one runs in its own git worktree, and the root merges the lanes one at a time. */
+/** Lane mode of `xm build progress`: each task of a multi-task step runs in its own git worktree, and the root merges the lanes one at a time. */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -7,15 +7,21 @@ import {
   VERIFY_FAILED, fail, gitHead, hashFiles, loadSession, ownCommands, readProgress, recordVerification,
   requireExecutable, requireTask, runCommand, stateForPlan, taskHash, writeTasks,
 } from './plan-progress.mjs';
-import { runsInLane, unmet } from './plan-schedule.mjs';
 
 const LANE_STATES = ['in_progress', 'lane_verified', 'merge_conflict'];
+
+// Index of the step that runs the task in a lane, or -1.
+function laneStep(plan, taskId) {
+  if (plan.execution?.lanes !== true) return -1;
+  const index = plan.steps.findIndex((step) => step.includes(taskId));
+  return index >= 0 && plan.steps[index].length > 1 ? index : -1;
+}
 
 // A merged lane task is a root task from then on: start and verify run in the root. So is a
 // task that was started in the root before the plan turned lanes on: execution is not part of
 // the task hash, so its record stays valid and has no lane to verify in.
 export function isLaneTask(plan, task, record) {
-  if (!runsInLane(plan, task.id) || record?.lane?.merged_at) return false;
+  if (laneStep(plan, task.id) < 0 || record?.lane?.merged_at) return false;
   return !record || Boolean(record.lane) || record.task_hash !== taskHash(task);
 }
 
@@ -103,15 +109,18 @@ function rootBranch(root) {
 
 export async function startLane(session, task, json) {
   const records = readProgress(session).tasks;
-  const open = unmet(session.plan, records, task.id, stateForPlan);
+  const stepIndex = laneStep(session.plan, task.id);
+  const open = session.plan.steps.slice(0, stepIndex).flat()
+    .filter((id) => stateForPlan(records, session.plan.tasks.find((item) => item.id === id)) !== 'verified');
   if (open.length) fail('lane task ' + task.id + ' cannot start: ' + open.join(', ') + ' of an earlier step ' + (open.length > 1 ? 'are' : 'is') + ' not verified; a lane branches from the commit that holds their work, so verify them first');
   if (gitOut(session.root, ['ls-files', '--', '.xm']).trim()) fail('lane task ' + task.id + ' cannot start: .xm/ is tracked by git in ' + session.root + '; lanes keep progress in the untracked .xm/ of the root. Untrack it (`git rm -r --cached .xm` and add .xm/ to .gitignore) first');
   const dirty = rootTrackedChanges(session.root);
   if (dirty.length) fail('lane task ' + task.id + ' cannot start: the repository root has uncommitted changes to ' + dirty.join(', ') + '; lanes branch from HEAD, so commit them first');
 
-  // A lane branches from the root HEAD of now, which holds every task it waited for. Starting
-  // again reuses the worktree, so the base stays the commit that worktree was cut from.
-  const base = records[task.id]?.lane?.base || gitHead(session.root);
+  // Every lane of a step branches from the same commit: the root HEAD when the first lane of the
+  // step was created. It is stored only after that lane exists, so a failed first start leaves
+  // no base behind and a retry branches from the HEAD of then.
+  const base = readProgress(session).step_bases?.[stepIndex] || gitHead(session.root);
   const branch = laneBranch(session, task);
   const acquired = gk(session.root, ['worktree', 'acquire', branch, '--from', base, '--json']);
   const reported = acquired.envelope?.result?.path;
@@ -120,6 +129,8 @@ export async function startLane(session, task, json) {
   const hashedNow = hashFiles(path, task.expected_files);
   modifyJSON(session.progressPath, (stored) => {
     const data = stored && stored.tasks ? stored : { schema_version: 1, plan_id: session.runId, tasks: {} };
+    data.step_bases = data.step_bases || {};
+    if (!data.step_bases[stepIndex]) data.step_bases[stepIndex] = base;
     const tracked = data.tasks[task.id]?.baseline_files || {};
     data.tasks[task.id] = {
       task_hash: taskHash(task), state: 'in_progress', started_at: new Date().toISOString(),
@@ -233,7 +244,7 @@ export async function cmdMerge(args, json) {
   const task = requireTask(session, args);
   const records = readProgress(session).tasks;
   const record = records[task.id];
-  if (!runsInLane(session.plan, task.id)) fail('task ' + task.id + ' is not a lane task: merge applies to a task that can run beside another one in a plan with execution.lanes');
+  if (laneStep(session.plan, task.id) < 0) fail('task ' + task.id + ' is not a lane task: merge applies to a task of a multi-task step in a plan with execution.lanes');
   if (record?.lane?.merged_at) fail('the lane of ' + task.id + ' was merged at ' + record.lane.merged_at + '; verify it in the root with `' + progressCommand(session, 'verify', task) + '`');
   if (!isLaneTask(session.plan, task, record)) fail('task ' + task.id + ' was started in the repository root before the plan turned lanes on; verify it there with `' + progressCommand(session, 'verify', task) + '`');
   if (!record || record.task_hash !== taskHash(task)) fail('task ' + task.id + ' has no record for the plan as it is now; run `' + progressCommand(session, 'start', task) + '` first');

@@ -458,7 +458,7 @@ async function cmdShow(args, json) {
 async function cmdNext(args, json) {
   const session = await loadSession(args);
   requireExecutable(session);
-  const next = schedule(session.plan, readProgress(session).tasks, stateForPlan);
+  const next = schedule(session.plan, readProgress(session).tasks);
   if (json) {
     console.log(JSON.stringify({ plan_id: session.runId, ...next }, null, 2));
     return;
