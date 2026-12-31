@@ -2,9 +2,11 @@
 /**
  * Replays plans through the real `xm build progress` CLI and git-kit with fake executors that
  * sleep and write files. `xm build progress next` alone decides what starts, so the measured
- * time follows the product's schedule.
+ * time follows the product's schedule. The plans replay at the same time, so the run takes as
+ * long as the slowest plan. Below about 600 ms per planned minute, the cost of the CLI and
+ * git-kit outweighs the schedule: it is under a second per task, and a real task takes minutes.
  *
- * Usage: node scripts/build-dispatch-bench/run.mjs [--plans FILE] [--minute-ms 100]   replay, write the result
+ * Usage: node scripts/build-dispatch-bench/run.mjs [--plans FILE] [--minute-ms 600]   replay, write the result
  *        node scripts/build-dispatch-bench/run.mjs --check [--plans FILE]             judge the last result
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -24,7 +26,7 @@ const RUN = 'bench';
 const { values: options } = parseArgs({ options: {
   check: { type: 'boolean', default: false },
   plans: { type: 'string', default: join(HERE, 'plans.json') },
-  'minute-ms': { type: 'string', default: '100' },
+  'minute-ms': { type: 'string', default: '600' },
 } });
 const MINUTE_MS = Number(options['minute-ms']);
 const plans = JSON.parse(readFileSync(options.plans, 'utf8'));
@@ -203,10 +205,9 @@ if (options.check) {
 }
 mkdirSync(dirname(RESULT), { recursive: true });
 rmSync(RESULT, { force: true });
-const results = [];
-for (const plan of plans) {
+const results = await Promise.all(plans.map(async (plan) => {
   const result = { ...(await replay(plan)), minute_ms: MINUTE_MS };
-  results.push(result);
   console.log(plan.name + ' ' + (result.elapsed_ms / 1000).toFixed(1) + ' s');
-}
+  return result;
+}));
 writeFileSync(RESULT, JSON.stringify(results));
