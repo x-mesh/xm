@@ -4,11 +4,36 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { utimesSync } from 'node:fs';
-import { withFileLock } from '../x-build/lib/x-build/json-file.mjs';
+import { withFileLock, withFileLockAsync } from '../x-build/lib/x-build/json-file.mjs';
 
 const REPO = join(import.meta.dir, '..');
 const SAVES = 25;
 const roots = [];
+test('a dead recovery owner does not wedge the next writer', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'xm-dead-reaper-'));
+  roots.push(dir);
+  const path = join(dir, 'config.json');
+  for (const suffix of ['.lock', '.lock.reap']) {
+    writeFileSync(path + suffix, '99999999');
+    utimesSync(path + suffix, 1, 1);
+  }
+  expect(withFileLock(path, () => 'saved')).toBe('saved');
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+test('async lock holds until callback settlement and releases on rejection', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'xm-async-lock-'));
+  roots.push(dir);
+  const path = join(dir, 'config.json');
+  let reject;
+  const first = withFileLockAsync(path, () => new Promise((_, fail) => { reject = fail; }));
+  expect(readdirSync(dir)).toContain('config.json.lock');
+  const second = withFileLockAsync(path, () => 'next');
+  reject(new Error('failed callback'));
+  await expect(first).rejects.toThrow('failed callback');
+  expect(await second).toBe('next');
+  expect(readdirSync(dir)).toEqual([]);
+});
 test('an old lock belonging to a live process is not reclaimed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'xm-live-lock-'));
   roots.push(dir);

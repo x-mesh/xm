@@ -23,11 +23,6 @@ function sleepSync(ms) {
 const LOCK_WAIT_MS = 2500;
 const STALE_LOCK_MS = 10_000;
 
-/**
- * Runs `fn` while this process holds `<path>.lock`. Read the file inside `fn`: a
- * value read before the lock can be older than the file. The lock is not
- * reentrant, and `fn` must be synchronous.
- */
 function* acquire(path) {
   const lockPath = path + '.lock';
   mkdirSync(dirname(path), { recursive: true });
@@ -72,17 +67,27 @@ function* acquire(path) {
 function reclaimDeadOwner(lockPath) {
   const guard = lockPath + '.reap';
   try { writeFileSync(guard, String(process.pid), { flag: 'wx' }); }
-  catch (error) { if (error.code === 'EEXIST') return false; throw error; }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    // Serialize recovery of a dead reaper just as we serialize recovery of a dead writer.
+    if (deadStaleOwner(guard)) reclaimDeadOwner(guard);
+    return false;
+  }
   try {
-    const pid = Number(readFileSync(lockPath, 'utf8'));
-    if (!Number.isSafeInteger(pid) || pid <= 0 || Date.now() - statSync(lockPath).mtimeMs <= STALE_LOCK_MS) return false;
-    try { process.kill(pid, 0); return false; }
-    catch (error) { if (error.code !== 'ESRCH') return false; }
+    if (!deadStaleOwner(lockPath)) return false;
     unlinkSync(lockPath);
     return true;
   } finally { unlinkSync(guard); }
 }
 
+function deadStaleOwner(path) {
+  const pid = Number(readFileSync(path, 'utf8'));
+  if (!Number.isSafeInteger(pid) || pid <= 0 || Date.now() - statSync(path).mtimeMs <= STALE_LOCK_MS) return false;
+  try { process.kill(pid, 0); return false; }
+  catch (error) { return error.code === 'ESRCH'; }
+}
+
+/** Read and update inside the synchronous callback while holding the non-reentrant lock. */
 export function withFileLock(path, fn) {
   const attempts = acquire(path);
   let step = attempts.next();
@@ -94,15 +99,21 @@ export async function withFileLockAsync(path, fn) {
   const attempts = acquire(path);
   let step = attempts.next();
   while (!step.done) { await new Promise(resolve => setTimeout(resolve, step.value)); step = attempts.next(); }
-  return runLocked(step.value, fn);
+  const lockPath = step.value;
+  try { return await fn(); }
+  finally { release(lockPath); }
 }
 
 function runLocked(lockPath, fn) {
   try {
     return fn();
   } finally {
-    try { unlinkSync(lockPath); } catch { /* best effort */ }
+    release(lockPath);
   }
+}
+
+function release(lockPath) {
+  try { unlinkSync(lockPath); } catch { /* best effort */ }
 }
 
 /** Replaces the file in one step. The temporary name is unique, so two writers never share it. */
