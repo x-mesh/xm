@@ -79,6 +79,7 @@ These values are limits. Do not perform unnecessary fixes or delta reviews.
 
 ```bash
 xm review prepare "$TARGET_FILE" --operation-id "$OPERATION_ID" --task-id "$TASK_ID" --json
+# For an OPERATION_ID that is not in budget.json yet, add --new-operation --approved-by USER --reason TEXT.
 # For a PR, use --pr NUMBER --repo OWNER/NAME.
 # Include --zero-findings only when the user requests it before the first worker starts.
 ```
@@ -690,6 +691,7 @@ fi
 The worktree stores schema-v2 operation budgets under `.xm/review/budget.json` and protects changes with a local lock.
 Reuse `--operation-id ID` across the full → fix → delta sequence. PR, branch, and `--task-id` values are aliases to that stable operation; a new alias never resets counters. Detached HEAD requires `--operation-id` or `--task-id`. Other worktrees have independent budgets, even for the same PR.
 An independent operation is explicit and audited: `--operation-id ID --new-operation --approved-by USER --reason TEXT`. Unknown operation IDs and ambiguous aliases fail closed.
+A new operation takes over the current branch alias, and `operation_transitions` records the previous owner in `moved_alias`. It cannot take over a `--task-id` or PR alias, and it cannot repeat a full review of the same bytes that the previous owner reviewed.
 Use `associate RUN --pr NUMBER --repo OWNER/NAME --reason TEXT` to connect an active task to its PR.
 For legacy runs, specify the task identity and reason with `associate` before validation or closure.
 Association preserves usage and active work. It does not create a successful receipt.

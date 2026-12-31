@@ -89,6 +89,49 @@ describe('worktree review budgets', () => {
     expect(existsSync(runFile(dir, 'alias-transfer', 'run.json'))).toBe(false);
   });
 
+  test('an approved new operation takes over the branch left by an earlier operation', () => {
+    const dir = workspace(); const branch = `branch:${git(dir, 'branch', '--show-current')}`;
+    start(dir, 'old-full', {}, ['--operation-id', 'first']);
+    const path = join(dir, '.xm/review/budget.json'); const owner = read(path).operations['operation:first'];
+    change(dir, 3); git(dir, 'commit', '-am', 'next release');
+    const fresh = start(dir, 'new-full', {}, ['--base-ref', 'HEAD~1', '--operation-id', 'second', '--new-operation', '--approved-by', 'owner', '--reason', 'next release']);
+    expect(fresh.review_mode).toBe('full');
+    const state = read(path);
+    expect(state.aliases[branch]).toBe('operation:second');
+    expect(state.operations['operation:first']).toEqual(owner);
+    expect(state.operation_transitions).toEqual([expect.objectContaining({ from: 'operation:first', to: 'operation:second', approved_by: 'owner', moved_alias: { alias: branch, from: 'operation:first' } })]);
+    change(dir, 4); git(dir, 'commit', '-am', 'follow-up');
+    expect(ok(cli(dir, ['run', '--lenses', 'correctness', '--run-id', 'new-delta'])).review_mode).toBe('delta');
+    expect(read(path).operations['operation:second'].used).toEqual({ full: 1, fix: 0, delta: 1 });
+  });
+
+  test('taking over a branch cannot buy a second full review of the same bytes', () => {
+    const dir = workspace(); start(dir, 'old-full', {}, ['--operation-id', 'first']);
+    const path = join(dir, '.xm/review/budget.json'); const before = readFileSync(path, 'utf8');
+    const rejected = cli(dir, ['prepare', 'target.patch', '--lenses', 'correctness', '--run-id', 'again', '--operation-id', 'second', '--new-operation', '--approved-by', 'owner', '--reason', 'again']);
+    expect(rejected.status).not.toBe(0); expect(rejected.stderr).toContain('already spent its full review on these exact bytes');
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(existsSync(runFile(dir, 'again', 'run.json'))).toBe(false);
+  });
+
+  test('new-operation still refuses a PR bound to another operation', () => {
+    const dir = workspace(); const pr = ['--pr', '7', '--repo', 'owner/name'];
+    start(dir, 'pr-full', {}, ['--operation-id', 'first', ...pr]);
+    const path = join(dir, '.xm/review/budget.json'); const before = readFileSync(path, 'utf8');
+    const rejected = cli(dir, ['prepare', 'target.patch', '--run-id', 'pr-again', '--operation-id', 'second', ...pr, '--new-operation', '--approved-by', 'owner', '--reason', 'attempt transfer']);
+    expect(rejected.status).not.toBe(0); expect(rejected.stderr).toContain('alias pr:owner/name#7 already belongs to review operation first');
+    expect(readFileSync(path, 'utf8')).toBe(before);
+  });
+
+  test('an unknown operation id says how to register it instead of only saying stop', () => {
+    const dir = workspace(); start(dir, 'old-full', {}, ['--operation-id', 'first']);
+    const rejected = cli(dir, ['prepare', 'target.patch', '--operation-id', 'second']);
+    const output = JSON.parse(rejected.stdout);
+    expect(output.action.decision).toBe('stop');
+    expect(output.recovery).toContain('--new-operation');
+    expect(output.recovery).toContain('Nothing was reserved');
+  });
+
   test('migrates schema-v1 empty, single, multiple, and active budgets conservatively', () => {
     for (const shape of ['empty', 'single', 'multiple', 'active']) {
       const dir = workspace(); mkdirSync(join(dir, '.xm/review/runs'), { recursive: true });
