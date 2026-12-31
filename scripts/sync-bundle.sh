@@ -177,6 +177,11 @@ shopt -u nullglob
 sync_file "x-build/lib/x-build/escape-ledger.mjs" "x-dashboard/lib/x-build/escape-ledger.mjs"
 sync_file "x-build/lib/x-build/attention-rank.mjs" "x-dashboard/lib/x-build/attention-rank.mjs"
 
+# x-dashboard and x-panel write the same config.json as x-build, so they carry its lock.
+ensure_dir "x-panel/lib/x-build"
+sync_file "x-build/lib/x-build/json-file.mjs" "x-dashboard/lib/x-build/json-file.mjs"
+sync_file "x-build/lib/x-build/json-file.mjs" "x-panel/lib/x-build/json-file.mjs"
+
 echo ""
 echo "=== Syncing shared docs ==="
 sync_file "docs/korean-output-style.md" "xm/docs/korean-output-style.md"
@@ -504,7 +509,9 @@ done
 
 for pair in \
   "x-build/lib/x-build/escape-ledger.mjs:x-dashboard/lib/x-build/escape-ledger.mjs" \
-  "x-build/lib/x-build/attention-rank.mjs:x-dashboard/lib/x-build/attention-rank.mjs"; do
+  "x-build/lib/x-build/attention-rank.mjs:x-dashboard/lib/x-build/attention-rank.mjs" \
+  "x-build/lib/x-build/json-file.mjs:x-dashboard/lib/x-build/json-file.mjs" \
+  "x-build/lib/x-build/json-file.mjs:x-panel/lib/x-build/json-file.mjs"; do
   src="${pair%%:*}"; dst="${pair##*:}"
   if ! diff -q "$src" "$dst" > /dev/null 2>&1; then
     echo "  DIVERGED: $dst"

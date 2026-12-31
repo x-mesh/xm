@@ -3,7 +3,7 @@
  * Provides read/write access to .xm/config.json for x-build, x-solver, x-op.
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { execSync, spawnSync } from 'node:child_process';
@@ -17,6 +17,7 @@ import { parseModelSpec, parseModelPin } from './x-build/cost-engine.mjs';
 // Single tier-merge rule shared with cost-engine/core (빌드5). config-loader only
 // imports root.mjs, so this direct import adds no cycle.
 import { mergeSharedTiers } from './x-build/config-loader.mjs';
+import { withFileLock, writeJSONAtomic } from './x-build/json-file.mjs';
 
 // ── Defaults ──────────────────────────────────────────────────────────
 
@@ -37,11 +38,17 @@ function readJSON(filePath) {
   }
 }
 
-function writeJSONAtomic(filePath, data) {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = filePath + '.tmp';
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  renameSync(tmp, filePath);
+/**
+ * Applies `mutate` to the config that is on disk now, under the lock that every
+ * writer of the file takes. Nothing is written when `mutate` returns false.
+ */
+function updateConfig(filePath, mutate) {
+  return withFileLock(filePath, () => {
+    const config = readJSON(filePath) ?? {};
+    if (mutate(config) === false) return false;
+    writeJSONAtomic(filePath, config);
+    return true;
+  });
 }
 
 function mergeWithDefaults(data) {
@@ -122,9 +129,7 @@ export function readSharedConfig(opts = {}) {
 export function writeSharedConfig(key, value, opts = {}) {
   const root = resolveSharedRoot(opts);
   const configPath = join(root, 'config.json');
-  const existing = readJSON(configPath) ?? {};
-  existing[key] = value;
-  writeJSONAtomic(configPath, existing);
+  updateConfig(configPath, (existing) => { existing[key] = value; });
 }
 
 /**
@@ -341,15 +346,18 @@ function printPhaseMatrix(ce, cfg) {
 function writePhaseAssignments(ce, assignments, scope) {
   const root = resolveSharedRoot(scope);
   const configPath = join(root, 'config.json');
-  const existing = readJSON(configPath) ?? {};
-  const { overrides, errors } = expandPhaseAssignments(assignments, ce.PHASE_ROLE_GROUPS, existing.model_overrides || {});
+  let errors;
+  updateConfig(configPath, (existing) => {
+    const expanded = expandPhaseAssignments(assignments, ce.PHASE_ROLE_GROUPS, existing.model_overrides || {});
+    errors = expanded.errors;
+    if (errors.length) return false;
+    existing.model_overrides = expanded.overrides;
+  });
   if (errors.length) {
     for (const e of errors) console.log(`${C.red}${e}${C.reset}`);
     process.exitCode = 1;
     return false;
   }
-  existing.model_overrides = overrides;
-  writeJSONAtomic(configPath, existing);
 
   const scopeLabel = scope.global ? 'global' : 'local';
   const PL = phaseLabels();
@@ -631,9 +639,7 @@ function setConfig(key, rawValue, flags) {
   const scope = resolveScope(key, flags);
   const root = resolveSharedRoot(scope);
   const configPath = join(root, 'config.json');
-  const existing = readJSON(configPath) ?? {};
-  setNestedKey(existing, key, value);
-  writeJSONAtomic(configPath, existing);
+  updateConfig(configPath, (existing) => setNestedKey(existing, key, value));
 
   const scopeLabel = scope.global ? 'global' : 'local';
   console.log(`${C.green}${G.ok}${C.reset} ${C.cyan}${key}${C.reset} = ${typeof value === 'object' ? JSON.stringify(value) : value} ${C.dim}(${scopeLabel})${C.reset}`);
@@ -646,7 +652,7 @@ function resetConfig(flags) {
   const scope = flags.local ? {} : { global: true };
   const root = resolveSharedRoot(scope);
   const configPath = join(root, 'config.json');
-  writeJSONAtomic(configPath, {});
+  withFileLock(configPath, () => writeJSONAtomic(configPath, {}));
   const scopeLabel = scope.global ? 'global' : 'local';
   console.log(`${C.green}${G.ok}${C.reset} ${t('reset.done')} ${C.dim}(${scopeLabel})${C.reset}`);
 }
@@ -777,9 +783,7 @@ async function saveKey(rl, session, key, value) {
 
   if (!(await confirmShadow(rl, key, scope))) return false;
 
-  const existing = readJSON(targetPath) ?? {};
-  setNestedKey(existing, key, value);
-  writeJSONAtomic(targetPath, existing);
+  updateConfig(targetPath, (existing) => setNestedKey(existing, key, value));
   const shown = typeof value === 'object' ? JSON.stringify(value) : value;
   console.log(`  ${C.green}${G.ok}${C.reset} ${C.cyan}${key}${C.reset} = ${shown} ${C.dim}(${scopeLabel}) → ${targetPath}${C.reset}`);
   session.saved.push({ key, value, scope: scopeLabel, path: targetPath });
@@ -926,9 +930,7 @@ async function editOverrides(rl, session) {
     const input = (await ask(rl, '  > ')).trim();
     if (!input) break;
     if (input === 'clear') {
-      const existing = readJSON(targetPath) ?? {};
-      existing.model_overrides = {};
-      writeJSONAtomic(targetPath, existing);
+      updateConfig(targetPath, (existing) => { existing.model_overrides = {}; });
       console.log(`  ${C.green}${G.ok}${C.reset} ${t('overrides.cleared')} ${C.dim}(${scopeLabel}) → ${targetPath}${C.reset}`);
       session.saved.push({ key: 'model_overrides', value: {}, scope: scopeLabel, path: targetPath });
       changed = true;
@@ -937,9 +939,7 @@ async function editOverrides(rl, session) {
     const [role, model] = input.split('=').map(s => s?.trim());
     if (!roles.includes(role)) { console.log(`  ${C.red}${t('overrides.unknown_role', role)}${C.reset}`); continue; }
     if (!models.includes(model)) { console.log(`  ${C.red}${t('overrides.model_choice')}${C.reset}`); continue; }
-    const existing = readJSON(targetPath) ?? {};
-    existing.model_overrides = { ...(existing.model_overrides || {}), [role]: model };
-    writeJSONAtomic(targetPath, existing);
+    updateConfig(targetPath, (existing) => { existing.model_overrides = { ...(existing.model_overrides || {}), [role]: model }; });
     console.log(`  ${C.green}${G.ok}${C.reset} ${role} → ${C.cyan}${model}${C.reset} ${C.dim}(${scopeLabel})${C.reset}`);
     session.saved.push({ key: `model_overrides.${role}`, value: model, scope: scopeLabel, path: targetPath });
     changed = true;
@@ -1103,12 +1103,13 @@ async function clearVendorKey(rl, session, vendor, tier) {
   const targetPath = join(resolveSharedRoot(scope), 'config.json');
   console.log(`  ${C.dim}${t('common.save_target', targetPath, scopeLabel)}${C.reset}`);
 
-  const existing = readJSON(targetPath) ?? {};
-  const vm = existing.vendor_models;
-  if (vm && vm[vendor] && Object.prototype.hasOwnProperty.call(vm[vendor], tier)) {
+  const cleared = updateConfig(targetPath, (existing) => {
+    const vm = existing.vendor_models;
+    if (!vm?.[vendor] || !Object.prototype.hasOwnProperty.call(vm[vendor], tier)) return false;
     delete vm[vendor][tier];
     if (Object.keys(vm[vendor]).length === 0) delete vm[vendor];
-    writeJSONAtomic(targetPath, existing);
+  });
+  if (cleared) {
     console.log(`  ${C.green}${G.ok}${C.reset} ${t('vendor.cleared')} ${C.dim}${key} (${scopeLabel}) → ${targetPath}${C.reset}`);
     session.saved.push({ key, value: t('common.deleted_marker'), scope: scopeLabel, path: targetPath });
   } else {
@@ -1156,6 +1157,15 @@ function describeVendorProfiles(cfg) {
 // Row-by-row editor for vendor_profiles ({ vendor: economy|default|max }). Scope is
 // chosen once (like editOverrides), then each line sets `vendor=profile` or deletes
 // with `del <vendor>`; an unset vendor inherits model_profile.
+/** Deletes one entry of the map at `key`. Returns false when the map does not have it. */
+function removeEntry(targetPath, key, name) {
+  return updateConfig(targetPath, (existing) => {
+    const { [name]: removed, ...rest } = getNestedKey(existing, key) || {};
+    if (removed === undefined) return false;
+    setNestedKey(existing, key, rest);
+  });
+}
+
 async function editVendorProfiles(rl, session) {
   const key = 'vendor_profiles';
   const PROFILES = ['economy', 'default', 'max'];
@@ -1177,14 +1187,9 @@ async function editVendorProfiles(rl, session) {
   while (true) {
     const input = (await ask(rl, '  > ')).trim();
     if (!input) break;
-    const existing = readJSON(targetPath) ?? {};
-    const profiles = { ...(getNestedKey(existing, key) || {}) };
     if (input.startsWith('del ')) {
       const name = input.slice(4).trim();
-      if (!(name in profiles)) { console.log(`  ${C.red}${t('budget.no_such_project', name)}${C.reset}`); continue; }
-      delete profiles[name];
-      setNestedKey(existing, key, profiles);
-      writeJSONAtomic(targetPath, existing);
+      if (!removeEntry(targetPath, key, name)) { console.log(`  ${C.red}${t('budget.no_such_project', name)}${C.reset}`); continue; }
       console.log(`  ${C.green}${G.ok}${C.reset} ${t('budget.deleted', name)} ${C.dim}(${scopeLabel})${C.reset}`);
       session.saved.push({ key: `${key}.${name}`, value: t('common.deleted_marker'), scope: scopeLabel, path: targetPath });
       changed = true;
@@ -1192,9 +1197,7 @@ async function editVendorProfiles(rl, session) {
     }
     const [name, prof] = input.split('=').map(s => s?.trim());
     if (!name || !PROFILES.includes(prof)) { console.log(`  ${C.red}${t('vendor.profile_format')}${C.reset}`); continue; }
-    profiles[name] = prof;
-    setNestedKey(existing, key, profiles);
-    writeJSONAtomic(targetPath, existing);
+    updateConfig(targetPath, (existing) => setNestedKey(existing, key, { ...(getNestedKey(existing, key) || {}), [name]: prof }));
     console.log(`  ${C.green}${G.ok}${C.reset} ${name} → ${C.cyan}${prof}${C.reset} ${C.dim}(${scopeLabel})${C.reset}`);
     session.saved.push({ key: `${key}.${name}`, value: prof, scope: scopeLabel, path: targetPath });
     changed = true;
@@ -1309,14 +1312,9 @@ async function editBudgetProjects(rl, session) {
   while (true) {
     const input = (await ask(rl, '  > ')).trim();
     if (!input) break;
-    const existing = readJSON(targetPath) ?? {};
-    const projects = { ...(getNestedKey(existing, key) || {}) };
     if (input.startsWith('del ')) {
       const name = input.slice(4).trim();
-      if (!(name in projects)) { console.log(`  ${C.red}${t('budget.no_such_project', name)}${C.reset}`); continue; }
-      delete projects[name];
-      setNestedKey(existing, key, projects);
-      writeJSONAtomic(targetPath, existing);
+      if (!removeEntry(targetPath, key, name)) { console.log(`  ${C.red}${t('budget.no_such_project', name)}${C.reset}`); continue; }
       console.log(`  ${C.green}${G.ok}${C.reset} ${t('budget.deleted', name)} ${C.dim}(${scopeLabel})${C.reset}`);
       session.saved.push({ key: `${key}.${name}`, value: t('common.deleted_marker'), scope: scopeLabel, path: targetPath });
       changed = true;
@@ -1326,9 +1324,7 @@ async function editBudgetProjects(rl, session) {
     if (!name || rawMax == null || rawMax === '') { console.log(`  ${C.red}${t('budget.projects_format_short')}${C.reset}`); continue; }
     const max = coerceValue(rawMax);
     if (typeof max !== 'number' || max < 0) { console.log(`  ${C.red}${t('budget.max_usd_nonneg')}${C.reset}`); continue; }
-    projects[name] = { max_usd: max };
-    setNestedKey(existing, key, projects);
-    writeJSONAtomic(targetPath, existing);
+    updateConfig(targetPath, (existing) => setNestedKey(existing, key, { ...(getNestedKey(existing, key) || {}), [name]: { max_usd: max } }));
     console.log(`  ${C.green}${G.ok}${C.reset} ${name} → ${C.cyan}${max}${C.reset} USD ${C.dim}(${scopeLabel})${C.reset}`);
     session.saved.push({ key: `${key}.${name}`, value: { max_usd: max }, scope: scopeLabel, path: targetPath });
     changed = true;
@@ -1734,7 +1730,7 @@ async function confirmWorktreeShadow(rl, keyPath, tier, ctx) {
 }
 
 // Persist worktree.<keyPath> to a chosen tier: choose tier → show target path →
-// shadow warning → write (build-local dir auto-created via writeJSONAtomic's
+// shadow warning → write (build-local dir auto-created via withFileLock's
 // mkdirSync, FM2) → echo path → record for the exit summary (FM3 item-level save).
 async function saveWorktreeKey(rl, session, ctx, keyPath, value) {
   const choice = await chooseWorktreeTier(rl, ctx);
@@ -1744,9 +1740,7 @@ async function saveWorktreeKey(rl, session, ctx, keyPath, value) {
 
   if (!(await confirmWorktreeShadow(rl, keyPath, tier, ctx))) return false;
 
-  const existing = readJSON(path) ?? {};
-  setNestedKey(existing, `worktree.${keyPath}`, value);
-  writeJSONAtomic(path, existing);
+  updateConfig(path, (existing) => setNestedKey(existing, `worktree.${keyPath}`, value));
   console.log(`  ${C.green}${G.ok}${C.reset} ${C.cyan}worktree.${keyPath}${C.reset} = ${fmtWtVal(value)} ${C.dim}(${tier}) → ${path}${C.reset}`);
   session.saved.push({ key: `worktree.${keyPath}`, value, scope: tier, path });
   return true;
@@ -1842,11 +1836,18 @@ async function editScanRoots(rl, session) {
   console.log(`  ${C.dim}${t('common.save_target', targetPath, scopeLabel)}${C.reset}`);
   if (!(await confirmShadow(rl, key, scope))) return;
 
+  const rootsIn = (config) => (Array.isArray(config[key]) ? config[key] : []);
+  // The list on screen can be older than the file, because the prompt waits in between.
+  const updateRoots = (change) => {
+    let next;
+    updateConfig(targetPath, (existing) => { next = existing[key] = change(rootsIn(existing)); });
+    return next;
+  };
+
   console.log(`\n  ${t('scan.format')}`);
   let changed = false;
   while (true) {
-    const existing = readJSON(targetPath) ?? {};
-    const roots = Array.isArray(existing[key]) ? existing[key] : [];
+    const roots = rootsIn(readJSON(targetPath) ?? {});
     if (roots.length) roots.forEach((p, i) => console.log(`    ${C.dim}${i + 1})${C.reset} ${p}`));
     else console.log(`    ${C.dim}${t('scan.empty')}${C.reset}`);
     const input = (await ask(rl, '  > ')).trim();
@@ -1855,18 +1856,14 @@ async function editScanRoots(rl, session) {
       const n = Number(input.slice(4).trim());
       if (!Number.isInteger(n) || n < 1 || n > roots.length) { console.log(`  ${C.red}${t('scan.enter_range', roots.length)}${C.reset}`); continue; }
       const removed = roots[n - 1];
-      const next = roots.filter((_, i) => i !== n - 1);
-      existing[key] = next;
-      writeJSONAtomic(targetPath, existing);
+      const next = updateRoots((saved) => saved.filter((root) => root !== removed));
       console.log(`  ${C.green}${G.ok}${C.reset} ${t('scan.deleted', removed)} ${C.dim}(${scopeLabel})${C.reset}`);
       session.saved.push({ key, value: next, scope: scopeLabel, path: targetPath });
       changed = true;
       continue;
     }
     if (roots.includes(input)) { console.log(`  ${C.dim}${t('scan.already', input)}${C.reset}`); continue; }
-    const next = [...roots, input];
-    existing[key] = next;
-    writeJSONAtomic(targetPath, existing);
+    const next = updateRoots((saved) => (saved.includes(input) ? saved : [...saved, input]));
     console.log(`  ${C.green}${G.ok}${C.reset} ${t('scan.added', input)} ${C.dim}(${scopeLabel})${C.reset}`);
     session.saved.push({ key, value: next, scope: scopeLabel, path: targetPath });
     changed = true;
@@ -2121,14 +2118,9 @@ async function editPanelOverrides(rl, session) {
   while (true) {
     const input = (await ask(rl, '  > ')).trim();
     if (!input) break;
-    const existing = readJSON(targetPath) ?? {};
-    const overrides = { ...(getNestedKey(existing, key) || {}) };
     if (input.startsWith('del ')) {
       const name = input.slice(4).trim();
-      if (!(name in overrides)) { console.log(`  ${C.red}${t('budget.no_such_project', name)}${C.reset}`); continue; }
-      delete overrides[name];
-      setNestedKey(existing, key, overrides);
-      writeJSONAtomic(targetPath, existing);
+      if (!removeEntry(targetPath, key, name)) { console.log(`  ${C.red}${t('budget.no_such_project', name)}${C.reset}`); continue; }
       console.log(`  ${C.green}${G.ok}${C.reset} ${t('budget.deleted', name)} ${C.dim}(${scopeLabel})${C.reset}`);
       session.saved.push({ key: `${key}.${name}`, value: t('common.deleted_marker'), scope: scopeLabel, path: targetPath });
       changed = true;
@@ -2136,9 +2128,7 @@ async function editPanelOverrides(rl, session) {
     }
     const [vendor, model] = input.split('=').map(s => s?.trim());
     if (!vendor || !model) { console.log(`  ${C.red}${t('panel.overrides_format_short')}${C.reset}`); continue; }
-    overrides[vendor] = model;
-    setNestedKey(existing, key, overrides);
-    writeJSONAtomic(targetPath, existing);
+    updateConfig(targetPath, (existing) => setNestedKey(existing, key, { ...(getNestedKey(existing, key) || {}), [vendor]: model }));
     console.log(`  ${C.green}${G.ok}${C.reset} ${vendor} → ${C.cyan}${model}${C.reset} ${C.dim}(${scopeLabel})${C.reset}`);
     session.saved.push({ key: `${key}.${vendor}`, value: model, scope: scopeLabel, path: targetPath });
     changed = true;

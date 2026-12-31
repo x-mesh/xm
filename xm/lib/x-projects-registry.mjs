@@ -16,10 +16,12 @@
  * main working tree path so they register as a single entry.
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync, renameSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, basename, dirname } from 'node:path';
 import { execSync } from 'node:child_process';
+
+import { withFileLock, writeJSONAtomic } from './x-build/json-file.mjs';
 
 export const REGISTRY_PATH = join(homedir(), '.xm', 'projects.json');
 const SCHEMA_VERSION = 1;
@@ -49,12 +51,18 @@ export function loadRegistry() {
   }
 }
 
-export function saveRegistry(reg) {
-  reg.updated_at = nowIso();
-  mkdirSync(dirname(REGISTRY_PATH), { recursive: true });
-  const tmp = REGISTRY_PATH + '.tmp';
-  writeFileSync(tmp, JSON.stringify(reg, null, 2) + '\n');
-  renameSync(tmp, REGISTRY_PATH);
+/**
+ * Applies `change` to the registry that is on disk now, under a lock. `change`
+ * returns the caller's result, and calls `save` when it changed the registry.
+ */
+function updateRegistry(change) {
+  return withFileLock(REGISTRY_PATH, () => {
+    const reg = loadRegistry();
+    return change(reg, () => {
+      reg.updated_at = nowIso();
+      writeJSONAtomic(REGISTRY_PATH, reg);
+    });
+  });
 }
 
 /**
@@ -99,30 +107,36 @@ export function registerProject(cwd, opts = {}) {
   const owner = detectXmOwner(cwd);
   if (!owner) return { action: 'skipped', reason: 'no .xm/' };
 
-  const reg = loadRegistry();
-  const existing = findEntry(reg, owner);
-  if (existing) {
-    // noTouch: event-based callers (hooks/bootstrap) skip the write when already
-    // registered, so the common path is read-only.
-    if (opts.noTouch) return { action: 'unchanged', entry: existing };
-    existing.last_seen = nowIso();
-    if (opts.unarchive && existing.archived) existing.archived = false;
-    saveRegistry(reg);
-    return { action: 'updated', entry: existing };
+  // noTouch: event-based callers (hooks/bootstrap) skip the lock and the write when
+  // already registered, so the common path is read-only.
+  if (opts.noTouch) {
+    const known = findEntry(loadRegistry(), owner);
+    if (known) return { action: 'unchanged', entry: known };
   }
 
-  const entry = {
-    id: opts.id || basename(owner),
-    path: owner,
-    name: opts.name || basename(owner),
-    added_at: nowIso(),
-    last_seen: nowIso(),
-    tags: opts.tags || [],
-    archived: false,
-  };
-  reg.projects.push(entry);
-  saveRegistry(reg);
-  return { action: 'added', entry };
+  return updateRegistry((reg, save) => {
+    const existing = findEntry(reg, owner);
+    if (existing) {
+      if (opts.noTouch) return { action: 'unchanged', entry: existing };
+      existing.last_seen = nowIso();
+      if (opts.unarchive && existing.archived) existing.archived = false;
+      save();
+      return { action: 'updated', entry: existing };
+    }
+
+    const entry = {
+      id: opts.id || basename(owner),
+      path: owner,
+      name: opts.name || basename(owner),
+      added_at: nowIso(),
+      last_seen: nowIso(),
+      tags: opts.tags || [],
+      archived: false,
+    };
+    reg.projects.push(entry);
+    save();
+    return { action: 'added', entry };
+  });
 }
 
 // Best-effort idempotent registration for event-based callers (dispatcher self-register,
@@ -137,37 +151,42 @@ export function ensureRegistered(cwd) {
 }
 
 export function removeProject(idOrPath) {
-  const reg = loadRegistry();
-  const before = reg.projects.length;
-  reg.projects = reg.projects.filter((p) => p.id !== idOrPath && p.path !== idOrPath);
-  if (reg.projects.length === before) return { action: 'not_found' };
-  saveRegistry(reg);
-  return { action: 'removed', count: before - reg.projects.length };
+  return updateRegistry((reg, save) => {
+    const before = reg.projects.length;
+    reg.projects = reg.projects.filter((p) => p.id !== idOrPath && p.path !== idOrPath);
+    if (reg.projects.length === before) return { action: 'not_found' };
+    save();
+    return { action: 'removed', count: before - reg.projects.length };
+  });
 }
 
 export function archiveProject(idOrPath, archived = true) {
-  const reg = loadRegistry();
-  const entry = reg.projects.find((p) => p.id === idOrPath || p.path === idOrPath);
-  if (!entry) return { action: 'not_found' };
-  entry.archived = archived;
-  saveRegistry(reg);
-  return { action: 'archived', entry };
+  return updateRegistry((reg, save) => {
+    const entry = reg.projects.find((p) => p.id === idOrPath || p.path === idOrPath);
+    if (!entry) return { action: 'not_found' };
+    entry.archived = archived;
+    save();
+    return { action: 'archived', entry };
+  });
 }
 
 /** Drop entries whose path no longer exists or has no .xm/. */
 export function gcRegistry({ dryRun = false } = {}) {
-  const reg = loadRegistry();
-  const stale = [];
-  const kept = [];
-  for (const p of reg.projects) {
-    if (existsSync(join(p.path, '.xm'))) kept.push(p);
-    else stale.push(p);
-  }
-  if (!dryRun && stale.length > 0) {
-    reg.projects = kept;
-    saveRegistry(reg);
-  }
-  return { stale, kept };
+  const split = (reg) => {
+    const stale = [];
+    const kept = [];
+    for (const p of reg.projects) (existsSync(join(p.path, '.xm')) ? kept : stale).push(p);
+    return { stale, kept };
+  };
+  if (dryRun) return split(loadRegistry());
+  return updateRegistry((reg, save) => {
+    const { stale, kept } = split(reg);
+    if (stale.length > 0) {
+      reg.projects = kept;
+      save();
+    }
+    return { stale, kept };
+  });
 }
 
 /** Recursively scan rootDir for `.xm/` projects, collapsing worktrees. */

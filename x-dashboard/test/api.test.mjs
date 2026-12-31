@@ -1249,6 +1249,7 @@ describe('GET /api/config/schema — bundle-layout smoke (P3)', () => {
   const REVIEW_PRECISION_SRC = readFileSync(join(PROJECT_ROOT, 'x-dashboard', 'lib', 'x-build', 'review-precision.mjs'), 'utf8');
   const ESCAPE_LEDGER_SRC = readFileSync(join(PROJECT_ROOT, 'x-dashboard', 'lib', 'x-build', 'escape-ledger.mjs'), 'utf8');
   const ATTENTION_RANK_SRC = readFileSync(join(PROJECT_ROOT, 'x-dashboard', 'lib', 'x-build', 'attention-rank.mjs'), 'utf8');
+  const JSON_FILE_SRC = readFileSync(join(PROJECT_ROOT, 'x-dashboard', 'lib', 'x-build', 'json-file.mjs'), 'utf8');
 
   // The server serves ../public beside its lib and refuses to start without it,
   // so the simulated bundle mirrors that layout: <root>/lib/server.mjs + <root>/public/.
@@ -1264,6 +1265,7 @@ describe('GET /api/config/schema — bundle-layout smoke (P3)', () => {
     mkdirSync(join(dir, 'x-build'), { recursive: true });
     writeFileSync(join(dir, 'x-build', 'escape-ledger.mjs'), ESCAPE_LEDGER_SRC);
     writeFileSync(join(dir, 'x-build', 'attention-rank.mjs'), ATTENTION_RANK_SRC);
+    writeFileSync(join(dir, 'x-build', 'json-file.mjs'), JSON_FILE_SRC);
   }
 
   async function bootSimulated(dir, port) {
@@ -1465,6 +1467,31 @@ describe('PATCH /api/config — _set dotted-key sibling preservation (R7, config
     expect(body.worktree.base).toBe('main');          // sibling, must survive
     expect(body.worktree.max_parallel).toBe(3);       // sibling, must survive
   });
+});
+
+describe('PATCH /api/config — concurrent saves', () => {
+  const CONFIG_PATH = join(XM_ROOT, 'config.json');
+  let original;
+  beforeAll(() => { original = existsSync(CONFIG_PATH) ? readFileSync(CONFIG_PATH) : null; });
+  afterAll(() => { if (original === null) rmSync(CONFIG_PATH, { force: true }); else writeFileSync(CONFIG_PATH, original); });
+
+  it('keeps the keys that the CLI and other requests save at the same time', async () => {
+    const lib = join(PROJECT_ROOT, 'x-build', 'lib', 'shared-config.mjs');
+    const script = `const { writeSharedConfig } = await import(${JSON.stringify(lib)}); for (let i = 0; i < 100; i++) writeSharedConfig('cli_' + i, i);`;
+    const cli = spawn('node', ['--input-type=module', '-e', script], { env: { ...process.env, XM_ROOT }, stdio: 'inherit' });
+    const cliExit = new Promise((done) => cli.on('close', done));
+    const statuses = [];
+    let request = 0;
+    while (cli.exitCode === null || request < 40) {
+      const batch = Array.from({ length: 4 }, () => fetch(`${BASE}/api/config`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ [`patch_${request++}`]: 1 }) }));
+      statuses.push(...(await Promise.all(batch)).map((res) => res.status));
+    }
+    expect(await cliExit).toBe(0);
+    expect(new Set(statuses)).toEqual(new Set([200]));
+    const saved = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+    expect(Array.from({ length: 100 }, (_, i) => `cli_${i}`).filter((key) => !(key in saved))).toEqual([]);
+    expect(Array.from({ length: request }, (_, i) => `patch_${i}`).filter((key) => !(key in saved))).toEqual([]);
+  }, 30_000);
 });
 
 describe('GET/PATCH /api/config?tier=build-local round trip (R2, config-gap-close)', () => {

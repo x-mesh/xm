@@ -11,6 +11,7 @@ import { homedir, tmpdir } from 'node:os';
 import { loadSharedConfig as _loadSharedConfig } from './config-loader.mjs';
 import { SCHEMA } from '../config-schema.mjs';
 import { resolveXmRoot } from './xm-root.mjs';
+import { withFileLock, writeJSONAtomic } from './json-file.mjs';
 import {
   commandDescriptor, contentFingerprint, readPersistedSerialQualityEvidence,
   resolveEffectiveQualityConfig, runQualityPipeline, validateEvidence,
@@ -170,27 +171,7 @@ export function readJSON(path) {
   }
 }
 
-export function writeJSON(path, data) {
-  mkdirSync(dirname(path), { recursive: true });
-  const content = JSON.stringify(data, null, 2) + '\n';
-  const tmp = path + '.tmp';
-  writeFileSync(tmp, content, 'utf8');
-  renameSync(tmp, path);
-}
-
-// Park the thread without burning CPU. Every modifyJSON caller is synchronous,
-// so there is no await to yield on; Atomics.wait on a private SharedArrayBuffer
-// is the only real sleep available here.
-const SLEEP_SAB = new Int32Array(new SharedArrayBuffer(4));
-function sleepSync(ms) {
-  if (!(ms > 0)) return;
-  Atomics.wait(SLEEP_SAB, 0, 0, ms);
-}
-
-// How long a writer waits for a contended lock before failing loud. Stays well
-// under the 10s stale-reclaim window, so a lock left by a crashed process gets
-// reclaimed rather than waited out.
-const LOCK_WAIT_MS = 2500;
+export { writeJSONAtomic as writeJSON };
 
 /**
  * Atomic read-modify-write with file locking.
@@ -201,43 +182,7 @@ const LOCK_WAIT_MS = 2500;
  * @returns {*} the data after mutation
  */
 export function modifyJSON(path, mutator) {
-  const lockPath = path + '.lock';
-
-  // Acquire the lock FIRST (separate from running the mutator), so a mutator's
-  // CliError propagates cleanly instead of being mistaken for lock contention.
-  let acquired = false;
-  const waitStarted = Date.now();
-  let backoffMs = 1;
-  while (!acquired && Date.now() - waitStarted < LOCK_WAIT_MS) {
-    try {
-      writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
-      acquired = true;
-    } catch (e) {
-      if (e?.code !== 'EEXIST') throw e; // unexpected fs error — surface it
-      // Reclaim a lock left behind by a crashed process (mtime older than 10s).
-      // Without this, one stale .lock degraded every later write forever.
-      try {
-        if (Date.now() - statSync(lockPath).mtimeMs > 10000) { unlinkSync(lockPath); continue; }
-      } catch { continue; /* lock vanished between stat and now — retry immediately */ }
-      // Lock genuinely held by a live writer. Sleep for real instead of spinning:
-      // a busy-spin burns the very CPU the lock holder needs to finish, so under
-      // load (N concurrent writers) every waiter slowed everyone down and the old
-      // fixed 50×20ms budget ran out. Jittered backoff also breaks the lockstep
-      // retries that made waiters collide on the same instant.
-      sleepSync(Math.max(1, Math.round(backoffMs * (0.5 + Math.random()))));
-      backoffMs = Math.min(backoffMs * 2, 40);
-    }
-  }
-
-  if (!acquired) {
-    // Fail loud (L6): never silently write unlocked — a concurrent writer may be
-    // mid-update and an unlocked write would clobber it. Surface the contention.
-    process.stderr.write(`[x-build] modifyJSON: lock contention on ${path} — could not acquire ${lockPath} within ${LOCK_WAIT_MS}ms.\n`);
-    process.stderr.write(`           If a process crashed, remove the stale lock: rm ${JSON.stringify(lockPath)}\n`);
-    throw new Error(`modifyJSON: could not acquire lock for ${path}`);
-  }
-
-  try {
+  return withFileLock(path, () => {
     const data = readJSON(path);
     const result = mutator(data);
     const out = result !== undefined ? result : data;
@@ -246,11 +191,9 @@ export function modifyJSON(path, mutator) {
     // flipping existsSync-gated consumers. Creating a file is an explicit act:
     // return a real object for it.
     if (out === null && data === null) return out;
-    writeJSON(path, out);
+    writeJSONAtomic(path, out);
     return out;
-  } finally {
-    try { unlinkSync(lockPath); } catch { /* best effort */ }
-  }
+  });
 }
 
 export function readMD(path) {
@@ -351,7 +294,7 @@ export function autopilotActive(shared, buildLocal) {
 
 export function writeSharedConfig(data) {
   const sharedPath = join(ROOT, '..', 'config.json');
-  writeJSON(sharedPath, data);
+  writeJSONAtomic(sharedPath, data);
 }
 
 export function getMode() {
@@ -648,7 +591,7 @@ export function runQualityChecks(project) {
       const out = spawnSync(script, [], { shell: true, cwd: repoRoot(), stdio: 'pipe', timeout: 120000 });
       result.push({ check: name, passed: out.status === 0, failed: out.status !== 0, exit_code: out.status === 0 ? 0 : 2, output: (out.stderr || '').toString().slice(-2000) });
     }
-    writeJSON(outPath, { timestamp: new Date().toISOString(), results: result, passed: result.every(r => r.passed) });
+    writeJSONAtomic(outPath, { timestamp: new Date().toISOString(), results: result, passed: result.every(r => r.passed) });
     return result;
   }
   return detectAndRunQualityChecks(project);
@@ -942,7 +885,7 @@ function detectAndRunQualityChecks(project) {
   }
 
   // Save results
-  writeJSON(join(phaseDir(project, '04-verify'), 'quality-results.json'), {
+  writeJSONAtomic(join(phaseDir(project, '04-verify'), 'quality-results.json'), {
     timestamp: new Date().toISOString(),
     results,
     passed: results.length === 0 || results.every(r => r.passed),
@@ -1165,7 +1108,7 @@ export function beginHalfOpenProbe(project) {
 
 export function resetCircuitBreaker(project) {
   const cb = { state: 'closed', reason: 'failure', consecutive_failures: 0, opened_at: null, cooldown_until: null, half_open_at: null };
-  writeJSON(circuitBreakerPath(project), cb);
+  writeJSONAtomic(circuitBreakerPath(project), cb);
   console.log(`  ${C.green}⚡ Circuit breaker manually reset to CLOSED.${C.reset}`);
   return cb;
 }
@@ -1318,7 +1261,7 @@ export function addDecision(project, { type, title, rationale, alternatives, pha
     timestamp: new Date().toISOString(),
   });
 
-  writeJSON(p, data);
+  writeJSONAtomic(p, data);
   logDecision(project, `[${type || 'decision'}] ${title}`);
 }
 
