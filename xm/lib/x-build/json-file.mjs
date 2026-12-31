@@ -82,7 +82,9 @@ function reclaimDeadOwner(lockPath) {
 
 function deadStaleOwner(path) {
   const pid = Number(readFileSync(path, 'utf8'));
-  if (!Number.isSafeInteger(pid) || pid <= 0 || Date.now() - statSync(path).mtimeMs <= STALE_LOCK_MS) return false;
+  if (Date.now() - statSync(path).mtimeMs <= STALE_LOCK_MS) return false;
+  // A writer killed between creating the lock and writing its PID leaves no owner to check.
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
   try { process.kill(pid, 0); return false; }
   catch (error) { return error.code === 'ESRCH'; }
 }

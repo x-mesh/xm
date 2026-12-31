@@ -21,6 +21,30 @@ test('a dead recovery owner does not wedge the next writer', () => {
   expect(readdirSync(dir)).toEqual([]);
 });
 
+test('an old lock without a readable owner does not wedge the next writer', () => {
+  for (const [lock, reap] of [['', null], ['not-a-pid', null], ['', '']]) {
+    const dir = mkdtempSync(join(tmpdir(), 'xm-ownerless-lock-'));
+    roots.push(dir);
+    const path = join(dir, 'config.json');
+    for (const [suffix, body] of [['.lock', lock], ['.lock.reap', reap]]) {
+      if (body === null) continue;
+      writeFileSync(path + suffix, body);
+      utimesSync(path + suffix, 1, 1);
+    }
+    expect(withFileLock(path, () => 'saved')).toBe('saved');
+    expect(readdirSync(dir)).toEqual([]);
+  }
+});
+
+test('a fresh lock without an owner yet is not reclaimed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'xm-new-lock-'));
+  roots.push(dir);
+  const path = join(dir, 'config.json');
+  writeFileSync(path + '.lock', '');
+  expect(() => withFileLock(path, () => {})).toThrow('could not acquire lock');
+  expect(readdirSync(dir)).toEqual(['config.json.lock']);
+});
+
 test('async lock holds until callback settlement and releases on rejection', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'xm-async-lock-'));
   roots.push(dir);
