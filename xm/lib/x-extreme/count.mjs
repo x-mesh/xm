@@ -4,7 +4,7 @@
  * restyled file gains nothing.
  */
 
-import { lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 
 import { git, topLevel } from './core.mjs';
@@ -23,18 +23,35 @@ export function tokensIn(text, extension = '.js') {
   return code.match(TOKEN)?.length ?? 0;
 }
 
+const list = (specs) => (specs.length ? git(['ls-files', '-z', '--full-name', '--', ...specs]).split('\0').filter(Boolean) : []);
+
+const tokensInFile = (bytes, extension) => (bytes.includes(0) ? 0 : tokensIn(bytes.toString('utf8'), extension));
+
+function tokensNow(name) {
+  const extension = extname(name).toLowerCase();
+  const path = join(topLevel(), name);
+  return NOT_CODE.has(extension) || !existsSync(path) || !lstatSync(path).isFile() ? 0 : tokensInFile(readFileSync(path), extension);
+}
+
+function tokensAt(commit, name) {
+  const extension = extname(name).toLowerCase();
+  const entry = git(['ls-tree', '--full-tree', commit, '--', name]);
+  if (NOT_CODE.has(extension) || !/^100\d{3} blob /.test(entry)) return 0;
+  return tokensInFile(Buffer.from(git(['cat-file', 'blob', `${commit}:${name}`])), extension);
+}
+
 /** Counts the tracked code files under `paths`, except those under `exclude`. */
 export function countTokens(paths, exclude = []) {
-  const list = (specs) => git(['ls-files', '-z', '--full-name', '--', ...specs]).split('\0').filter(Boolean);
-  const excluded = new Set(exclude.length ? list(exclude) : []);
-  const top = topLevel();
-  let total = 0;
-  for (const name of list(paths)) {
-    const extension = extname(name).toLowerCase();
-    const path = join(top, name);
-    if (excluded.has(name) || NOT_CODE.has(extension) || !lstatSync(path).isFile()) continue;
-    const bytes = readFileSync(path);
-    if (!bytes.includes(0)) total += tokensIn(bytes.toString('utf8'), extension);
-  }
-  return total;
+  const excluded = new Set(list(exclude));
+  return list(paths).filter((name) => !excluded.has(name)).reduce((total, name) => total + tokensNow(name), 0);
+}
+
+/**
+ * Counts the tokens that files outside `paths` gained since `commit`. Each file
+ * counts on its own, so an unrelated removal cannot hide code moved out of the scope.
+ */
+export function tokensGainedOutside(commit, paths, exclude) {
+  const changed = (specs) => git(['diff', '--name-only', '--no-renames', '-z', commit, 'HEAD', '--', ...specs]).split('\0').filter(Boolean);
+  const ignored = new Set([...changed(paths), ...(exclude.length ? changed(exclude) : [])]);
+  return changed([':/']).filter((name) => !ignored.has(name)).reduce((total, name) => total + Math.max(0, tokensNow(name) - tokensAt(commit, name)), 0);
 }

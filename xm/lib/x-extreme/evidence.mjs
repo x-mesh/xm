@@ -4,7 +4,7 @@
  * broken harness and a real finding both look like a failing command.
  */
 
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -23,7 +23,7 @@ export function judgeBreak({ hits, controlFailures }) {
 }
 
 /** Runs `use` in a throwaway checkout of `commit`, so the user's working tree never changes. */
-function inCheckout(commit, use) {
+async function inCheckout(commit, use) {
   const top = topLevel();
   const parent = mkdtempSync(join(tmpdir(), 'xm-extreme-'));
   const dir = join(parent, 'checkout');
@@ -31,14 +31,33 @@ function inCheckout(commit, use) {
     git(['worktree', 'add', '--detach', '--quiet', dir, commit], top);
     const modules = join(top, 'node_modules');
     if (existsSync(modules) && !existsSync(join(dir, 'node_modules'))) symlinkSync(modules, join(dir, 'node_modules'));
-    return use(dir);
+    return await use(dir);
   } finally {
     rmSync(parent, { recursive: true, force: true });
     git(['worktree', 'prune'], top);
   }
 }
 
-function tryBreak(run, flags, { timeout }) {
+const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Whether the command printed `expect`. A runtime that crashes also prints the
+ * source line it stopped at, so whole lines of the command, of `files`, and of
+ * the files named in the command or the output do not count.
+ */
+function printed(expect, { output }, command, cwd, files = []) {
+  const plain = (line) => line.replace(/^\s*(?:>\s*)?\d+\s*\|/, '').trim();
+  const source = new Set(command.split('\n').map(plain));
+  const named = `${command}\n${output}`.match(/[^\s:()'"`=;,]+\.\w+/g) ?? [];
+  for (const name of new Set([...files, ...named])) {
+    const file = statSync(resolve(cwd, name), { throwIfNoEntry: false });
+    if (!file?.isFile() || file.size > MAX_SOURCE_BYTES) continue;
+    for (const line of readFileSync(resolve(cwd, name), 'utf8').split('\n')) source.add(plain(line));
+  }
+  return output.split('\n').filter((line) => !source.has(plain(line))).join('\n').includes(expect);
+}
+
+async function tryBreak(run, flags, { timeout }) {
   required(flags, ['claim', 'stress', 'control', 'expect']);
   const runs = positiveInteger(flags.runs, DEFAULT_BREAK_RUNS, 'runs');
   if (runs < MIN_HITS) throw new UsageError(`--runs must be at least ${MIN_HITS}`);
@@ -48,15 +67,15 @@ function tryBreak(run, flags, { timeout }) {
   let sample;
   const top = topLevel();
   for (let i = 0; i < runs; i++) {
-    const control = runShell(flags.control, timeout, top);
+    const control = await runShell(flags.control, timeout, top);
     if (!control.ok) {
       controlFailures++;
       sample = control.error;
       break;
     }
-    const stressed = runShell(flags.stress, timeout, top);
+    const stressed = await runShell(flags.stress, timeout, top);
     if (stressed.ok) continue;
-    if (stressed.output.includes(flags.expect)) {
+    if (!stressed.stopped && printed(flags.expect, stressed, flags.stress, top)) {
       hits++;
       sample ??= stressed.error;
     } else {
@@ -67,39 +86,49 @@ function tryBreak(run, flags, { timeout }) {
   return { claim: flags.claim, ...judgeBreak(evidence), evidence };
 }
 
-function tryBug(run, flags, { head, timeout }) {
+async function tryBug(run, flags, { head, timeout }) {
   required(flags, ['case', 'tests', 'cmd', 'expect']);
   if (flags.case.length !== 1) throw new UsageError('try takes one --case');
   const fix = resolveCommit(flags.case[0]);
   if (!run.cases.includes(fix)) throw new UsageError(`${flags.case[0]} is not a case of this run`);
-  const at = (commit) => inCheckout(commit, (dir) => {
-    git(['checkout', head, '--', ...flags.tests], dir);
-    return runShell(flags.cmd, timeout, dir);
+  const testFiles = git(['ls-files', '-z', '--full-name', '--', ...flags.tests]).split('\0').filter(Boolean);
+  const at = (commit) => inCheckout(commit, async (dir) => {
+    git(['checkout', head, '--', ...testFiles], dir);
+    const tested = await runShell(flags.cmd, timeout, dir);
+    return { ...tested, symptom: !tested.stopped && printed(flags.expect, tested, flags.cmd, dir, testFiles) };
   });
   const evidence = { cmd: flags.cmd, tests: flags.tests, expect: flags.expect, head };
   const result = (verdict, reason, sample) => ({ claim: git(['log', '-1', '--format=%s', fix]).trim(), case: fix, verdict, reason, evidence: { ...evidence, sample } });
-  const before = at(`${fix}^`);
+  const before = await at(`${fix}^`);
   if (before.ok) return result('missed', 'the test passes on the code before the fix');
-  if (!before.output.includes(flags.expect)) return result('missed', 'the test fails before the fix without the expected text, so it can fail for another reason', before.error);
-  const fixed = at(fix);
+  if (!before.symptom) return result('missed', 'the test fails before the fix without the expected text, so it can fail for another reason', before.error);
+  const fixed = await at(fix);
   if (!fixed.ok) return result('missed', 'the test also fails on the fix commit', fixed.error);
-  const now = runShell(flags.cmd, timeout, topLevel());
+  const now = await runShell(flags.cmd, timeout, topLevel());
   if (!now.ok) return result('missed', 'the test fails on the current code', now.error);
   return result('caught', 'the test fails before the fix, and passes on the fix and on the current code', before.error);
 }
 
-/** The checker reports its own coverage as the last output line that is a JSON object with `checked`. */
+/**
+ * Reads the checker's JSON lines: {"case": INPUT} for each input it ran, and a
+ * last {"counterexample": ...}. The CLI counts the different inputs itself,
+ * because a loop that repeats an input also reaches the expected number.
+ */
 export function parseReport(output) {
-  for (const line of output.trim().split('\n').reverse()) {
+  const cases = new Set();
+  let counterexample;
+  for (const line of output.split('\n')) {
+    let entry;
     try {
-      const report = JSON.parse(line);
-      if (Number.isInteger(report?.checked) && 'counterexample' in report) return report;
-    } catch { /* an ordinary log line */ }
+      entry = JSON.parse(line);
+    } catch { continue; /* an ordinary log line */ }
+    if (entry?.case !== undefined) cases.add(JSON.stringify(entry.case));
+    else if (entry?.counterexample !== undefined) counterexample = entry.counterexample;
   }
-  return null;
+  return counterexample === undefined ? null : { checked: cases.size, counterexample };
 }
 
-function tryProof(run, flags, { head, timeout }) {
+async function tryProof(run, flags, { head, timeout }) {
   required(flags, ['claim', 'domain', 'cmd', 'checker', 'broken']);
   const domain = positiveInteger(flags.domain, undefined, 'domain');
   const evidence = { cmd: flags.cmd, checker: flags.checker, domain, broken: flags.broken };
@@ -108,27 +137,27 @@ function tryProof(run, flags, { head, timeout }) {
   const checkerFiles = new Set(git(['ls-files', '-z', '--full-name', '--', ...flags.checker]).split('\0').filter(Boolean));
   if (!checkerFiles.size) throw new Error('--checker matches no committed file');
 
-  const first = runShell(flags.cmd, timeout, top);
+  const first = await runShell(flags.cmd, timeout, top);
   const report = parseReport(first.output);
-  if (!report) return result('unproven', 'the checker printed no {"checked": N, "counterexample": ...} line', { sample: first.error });
+  if (!report) return result('unproven', 'the checker printed no {"counterexample": ...} line', { sample: first.error });
   if (report.counterexample !== null) {
-    const again = parseReport(runShell(flags.cmd, timeout, top).output);
+    const again = parseReport((await runShell(flags.cmd, timeout, top)).output);
     const same = JSON.stringify(again?.counterexample) === JSON.stringify(report.counterexample);
     return same
       ? result('counterexample', 'the checker found the same counterexample twice', { counterexample: report.counterexample })
       : result('unproven', 'the counterexample did not repeat', { counterexample: report.counterexample });
   }
   if (!first.ok) return result('unproven', 'the checker failed without a counterexample', { sample: first.error });
-  if (report.checked !== domain) return result('unproven', `the checker covered ${report.checked} of ${domain} cases`);
+  if (report.checked !== domain) return result('unproven', `the checker covered ${report.checked} different cases, and the domain has ${domain}`);
 
   for (const patch of flags.broken) {
-    const caught = inCheckout(head, (dir) => {
+    const caught = await inCheckout(head, async (dir) => {
       const path = resolve(patch);
       const touched = git(['apply', '--numstat', '-z', path], dir).split('\0').filter(Boolean).map((entry) => entry.split('\t')[2]);
       const edited = touched.find((name) => checkerFiles.has(name));
       if (edited) throw new Error(`${patch} edits the checker ${edited}; break the implementation instead`);
       git(['apply', path], dir);
-      const broken = parseReport(runShell(flags.cmd, timeout, dir).output);
+      const broken = parseReport((await runShell(flags.cmd, timeout, dir)).output);
       return broken !== null && broken.counterexample !== null;
     });
     if (!caught) return result('unproven', `the checker finds no counterexample in the broken version ${patch}, so its pass proves nothing`);
@@ -153,12 +182,12 @@ export function open(args) {
   return { code: 0, result: summarizeEvidence(run) };
 }
 
-export function tryClaim(args) {
+export async function tryClaim(args) {
   const flags = parseArgs(args, ['id', 'claim', 'stress', 'control', 'expect', 'runs', 'case', 'tests', 'cmd', 'domain', 'checker', 'broken', 'timeout-ms', 'json']);
   const run = load(flags.id, EVIDENCE_MODES);
   const head = cleanHead();
   const timeout = positiveInteger(flags['timeout-ms'], DEFAULT_TIMEOUT_MS, 'timeout-ms');
-  const claim = { break: tryBreak, bugs: tryBug, prove: tryProof }[run.mode](run, flags, { head, timeout });
+  const claim = await { break: tryBreak, bugs: tryBug, prove: tryProof }[run.mode](run, flags, { head, timeout });
   const changed = changedSince(head);
   if (changed) throw new Error(`the result is not valid: ${changed}`);
   claim.commit = head;

@@ -63,7 +63,7 @@ Without a mode, choose the one that the request describes. Ask only when two mod
 
 Run `xm extreme --help` for the flags of each mode. Add `--json` to read the fields. Exit code 3 means revert, a failed audit, or a claim without enough evidence. It is a verdict, not a tool failure. In the measured modes, read `next` in the output: `continue`, `audit`, or `stop`.
 
-Every mode needs a clean committed tree, and `.xm/` in `.gitignore`. Work on a dedicated branch or worktree, never on a shared branch.
+Every mode needs `.xm/` in `.gitignore`. `init`, `measure`, `audit`, and `try` refuse uncommitted changes. Work on a dedicated branch or worktree, never on a shared branch.
 
 ## Measured modes: faster, smaller
 
@@ -102,12 +102,12 @@ Do not run other heavy work while `measure` runs.
 
 ### 4. Audit
 
-Run the held-out check with `audit` on the best commit. Also read the full diff from baseline to best and look for skipped work, special cases for the measured input, and results reused across runs. If the audit fails, report the failure and do not claim the speedup.
+Run the held-out check with `audit` on the best commit. The CLI refuses the `--check` and `--measure` commands here, but it cannot see that another command repeats the same inputs. That is yours to avoid. Also read the full diff from baseline to best and look for skipped work, special cases for the measured input, and results reused across runs. If the audit fails, report the failure and do not claim the speedup.
 
 ### Rules for smaller
 
 - The score is the number of code tokens in `--scope`. It counts words and operators. Names, spacing, comments, separators, brackets, and quotes do not change it, so restyling gains nothing. Do not restyle.
-- Code moved out of the scope still counts, because the change in the whole repository is added to the score. Use `--exclude` only for generated copies of the scope, and name them in the report.
+- Code moved out of the scope still counts, because every token that a file outside the scope gains is added to the score. Code removed outside the scope gives no credit, so leave it alone. Use `--exclude` only for generated copies of the scope, and name them in the report.
 - The count has no noise, so there is one count for each attempt and any decrease that passes the check is kept.
 - `--check` must cover the public behavior of the scope. When the tests are thin, write characterization tests against the original first, commit them, and protect them.
 - The brief changes: "Remove {goal} of the code in {scope}. The score is the token count, now {baseline}. The protected files stay unchanged and every behavior stays, including errors and edge cases." Look for duplicated paths, unused options, wrappers with one caller, and hand-written versions of what the platform provides.
@@ -117,7 +117,7 @@ Run the held-out check with `audit` on the best commit. Also read the full diff 
 
 Work through claims, one `try` for each. Every verdict needs a run that comes out the other way, because a broken harness also looks like a failing command. Report a claim without evidence as unconfirmed, never as a defect. Finding nothing is a valid result.
 
-Scripts for these modes must stop on their own deadline and print a clear marker, because `--timeout-ms` only guards against a hang. A `try` refuses an uncommitted tree, so put throwaway scripts in the ignored `.xm/extreme/` directory or in a scratch directory.
+Scripts for these modes must stop on their own deadline and print a clear marker, because `--timeout-ms` only guards against a hang: a run that it stops never counts as the symptom. The CLI ignores the marker when a crash report only quotes it from the source. A `try` refuses an uncommitted tree, so put throwaway scripts in the ignored `.xm/extreme/` directory or in a scratch directory.
 
 ### break
 
@@ -149,8 +149,8 @@ Scripts for these modes must stop on their own deadline and print a clear marker
 ### prove
 
 1. Write the invariant as one sentence that names the inputs and what must hold.
-2. Choose a finite domain that covers the structure of the problem, such as every graph with 4 nodes or every sequence of 6 operations. Calculate its size by hand and pass it as `--domain`. Do not copy the number that the checker prints.
-3. Write a checker that calls the real implementation on every case, not a copy or a model of it. Compare with the rule itself or with a naive version. The last output line is `{"checked": N, "counterexample": null}`, or the first failing case as the counterexample. Commit it.
+2. Choose a finite domain that covers the structure of the problem, such as every graph with 4 nodes or every sequence of 6 operations. Calculate its size by hand and pass it as `--domain`. Do not copy the number that the CLI reports.
+3. Write a checker that calls the real implementation on every case, not a copy or a model of it. Compare with the rule itself or with a naive version. Print one line `{"case": <the input itself>}` for each case that you run, never an index or a counter in its place. The CLI counts the different inputs. The last line is `{"counterexample": null}`, or the first failing case as the counterexample. Commit it.
 4. Write at least one patch that breaks the implementation in a way that the invariant forbids. Pass each one with `--broken`. A checker that still passes proves nothing.
 5. Run `try`. `proved` covers only the stated domain, and `counterexample` must repeat. Random samples are never a proof: a run that covers less than the domain is `unproven`.
 6. State the domain next to every "proved", and what is outside it.

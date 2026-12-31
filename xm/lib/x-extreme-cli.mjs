@@ -8,14 +8,15 @@
 import { createHash } from 'node:crypto';
 
 import { isMainModule } from './is-main-module.mjs';
-import { countTokens } from './x-extreme/count.mjs';
-import { DEFAULT_TIMEOUT_MS, UsageError, changedSince, cleanHead, git, load, newId, parseArgs, positiveInteger, required, requireIgnoredStore, runShell, save } from './x-extreme/core.mjs';
+import { countTokens, tokensGainedOutside } from './x-extreme/count.mjs';
+import { DEFAULT_TIMEOUT_MS, UsageError, changedSince, cleanHead, git, load, newId, parseArgs, positiveInteger, required, requireIgnoredStore, runShell, save, unwindOnSignals } from './x-extreme/core.mjs';
 import { EVIDENCE_MODES, open, printEvidence, summarizeEvidence, tryClaim } from './x-extreme/evidence.mjs';
 
 export const STALL_LIMIT = 3;
 const MIN_GAIN = 0.03;
 const MIN_GAIN_SINGLE_RUN = 0.3;
 const DEFAULT_RUNS = 3;
+const ROUNDING_ERROR = 1e-9;
 const MEASURED_MODES = ['faster', 'smaller'];
 
 const USAGE = `Usage: xm extreme <command>
@@ -92,12 +93,12 @@ function protectedDigest(paths) {
 }
 
 /** Times the command and checks each run. The check is not part of the time. */
-function timeRuns(run, commit) {
+async function timeRuns(run, commit) {
   const times = [];
   for (let i = 0; i < run.runs; i++) {
-    const measured = runShell(run.measure, run.timeout_ms);
+    const measured = await runShell(run.measure, run.timeout_ms);
     if (!measured.ok) return { ok: false, times, error: `measure run ${i + 1} failed, ${measured.error}` };
-    const checked = runShell(run.check, run.timeout_ms);
+    const checked = await runShell(run.check, run.timeout_ms);
     if (!checked.ok) return { ok: false, times, error: `check after run ${i + 1} failed, ${checked.error}` };
     const changed = changedSince(commit);
     if (changed) return { ok: false, times, error: `run ${i + 1} is not valid: ${changed}` };
@@ -106,38 +107,37 @@ function timeRuns(run, commit) {
   return { ok: true, times };
 }
 
-/**
- * Code moved out of the scope still counts: the score is the scope's baseline
- * count plus the change in the whole repository.
- */
-function scoreSize(run, commit) {
-  const score = countTokens([':/'], run.exclude) - run.outside_tokens;
-  const checked = runShell(run.check, run.timeout_ms);
+/** Code moved out of the scope still counts, and code removed outside the scope does not. */
+async function scoreSize(run, commit, baseline = commit) {
+  const score = countTokens(run.scope, run.exclude) + tokensGainedOutside(baseline, run.scope, run.exclude);
+  const checked = await runShell(run.check, run.timeout_ms);
   if (!checked.ok) return { ok: false, times: [score], error: `check failed, ${checked.error}` };
   const changed = changedSince(commit);
   return changed ? { ok: false, times: [score], error: `the check is not valid: ${changed}` } : { ok: true, times: [score] };
 }
 
-const scoreRun = (run, commit) => (run.mode === 'smaller' ? scoreSize(run, commit) : timeRuns(run, commit));
+const scoreRun = (run, commit) => (run.mode === 'smaller' ? scoreSize(run, commit, run.baseline?.commit) : timeRuns(run, commit));
 
 export function summarize(run) {
   if (EVIDENCE_MODES.includes(run.mode)) return summarizeEvidence(run);
-  const speedup = median(run.baseline.times) / median(run.best.times);
+  const baseline = median(run.baseline.times);
+  const best = median(run.best.times);
+  const speedup = baseline / best;
   const lastKeep = run.attempts.findLastIndex((attempt) => attempt.verdict === 'keep');
   const stalled = run.attempts.length - 1 - lastKeep;
   const smaller = run.mode === 'smaller';
-  const reduction = 1 - 1 / speedup;
-  const goalMet = (smaller ? reduction : speedup) >= run.goal;
+  const reduction = 1 - best / baseline;
+  const goalMet = smaller ? reduction >= run.goal - ROUNDING_ERROR : speedup >= run.goal;
   const audited = run.audit?.commit === run.best.commit ? (run.audit.ok ? 'passed' : 'failed') : 'missing';
   let next = 'continue';
   if (goalMet || stalled >= STALL_LIMIT) next = audited === 'missing' ? 'audit' : 'stop';
   const score = smaller
-    ? { reduction: Number(reduction.toFixed(4)), baseline_tokens: run.baseline.times[0], best_tokens: run.best.times[0] }
-    : { speedup: Number(speedup.toFixed(2)), baseline_ms: median(run.baseline.times), best_ms: median(run.best.times) };
+    ? { reduction: Number(reduction.toFixed(4)), baseline_tokens: baseline, best_tokens: best }
+    : { speedup: Number(speedup.toFixed(2)), baseline_ms: baseline, best_ms: best };
   return { id: run.id, mode: run.mode ?? 'faster', target: run.target, goal: run.goal, goal_met: goalMet, ...score, best_commit: run.best.commit, attempts: run.attempts.length, stalled, audit: audited, next };
 }
 
-function init(args) {
+async function init(args) {
   const flags = parseArgs(args, ['mode', 'target', 'goal', 'measure', 'check', 'protect', 'scope', 'exclude', 'runs', 'timeout-ms', 'json']);
   const mode = flags.mode ?? 'faster';
   if (!MEASURED_MODES.includes(mode)) throw new UsageError(`init --mode takes ${MEASURED_MODES.join(' or ')}; the evidence modes start with open`);
@@ -159,12 +159,8 @@ function init(args) {
   requireIgnoredStore();
   const commit = cleanHead();
   run.protected_sha256 = protectedDigest(run.protect);
-  if (smaller) {
-    const scoped = countTokens(run.scope, run.exclude);
-    if (!scoped) throw new Error(`--scope ${run.scope.join(', ')} holds no counted code`);
-    run.outside_tokens = countTokens([':/'], run.exclude) - scoped;
-  }
-  const scored = scoreRun(run, commit);
+  if (smaller && !countTokens(run.scope, run.exclude)) throw new Error(`--scope ${run.scope.join(', ')} holds no counted code`);
+  const scored = await scoreRun(run, commit);
   if (!scored.ok) throw new Error(`the baseline is not valid: ${scored.error}`);
   run.baseline = { commit, times: scored.times };
   run.best = run.baseline;
@@ -173,7 +169,23 @@ function init(args) {
   return { code: 0, result: summarize(run) };
 }
 
-function measure(args) {
+/**
+ * Restoring the tree also undoes a merge commit, which `git revert` refuses
+ * without a mainline. The command stops when it would overwrite uncommitted
+ * work. `git read-tree` protects untracked files but not ignored ones, so the
+ * files that the attempt deleted are checked first.
+ */
+function revertCommand(best) {
+  const stop = (text) => `{ echo '${text}' >&2; false; }`;
+  return [
+    `{ git diff --quiet HEAD || ${stop('uncommitted changes: commit or discard them first')}; }`,
+    `{ git diff --name-only --no-renames --diff-filter=D -z ${best} HEAD | (cd "$(git rev-parse --show-toplevel)" && xargs -0 sh -c 'for f; do if [ -f "$f" ] || [ -L "$f" ]; then echo "move this file first: $f" >&2; exit 1; fi; done' sh); }`,
+    `git read-tree -m -u HEAD ${best}`,
+    `git commit --allow-empty -m 'revert: restore ${best.slice(0, 8)}'`,
+  ].join(' && ');
+}
+
+async function measure(args) {
   const flags = parseArgs(args, ['note', 'id', 'json']);
   required(flags, ['note']);
   const run = load(flags.id, MEASURED_MODES);
@@ -183,29 +195,28 @@ function measure(args) {
   if (protectedDigest(run.protect) !== run.protected_sha256) {
     Object.assign(attempt, { verdict: 'revert', reason: `a protected path changed: ${run.protect.join(', ')}` });
   } else {
-    const scored = scoreRun(run, commit);
+    const scored = await scoreRun(run, commit);
     const decide = () => (run.mode === 'smaller' ? judgeSize(run.best.times[0], scored.times[0]) : judge(run.best.times, scored.times));
     const verdict = scored.ok ? decide() : { keep: false, reason: scored.error };
     Object.assign(attempt, { times: scored.times, verdict: verdict.keep ? 'keep' : 'revert', reason: verdict.reason });
   }
-  // Restoring the tree also undoes a merge commit, which `git revert` refuses without a mainline.
-  // The command stops on uncommitted work, because the restore would overwrite it.
   const previousBest = run.best.commit;
   if (attempt.verdict === 'keep') run.best = { commit, times: attempt.times };
   run.attempts.push(attempt);
   save(run);
-  const revert = attempt.verdict === 'revert' ? { revert_command: `{ git diff --quiet HEAD || { echo 'uncommitted changes: commit or discard them first' >&2; false; }; } && git restore --source=${previousBest} --staged --worktree ':/' && git commit --allow-empty -m 'revert: restore ${previousBest.slice(0, 8)}'` } : {};
+  const revert = attempt.verdict === 'revert' ? { revert_command: revertCommand(previousBest) } : {};
   return { code: attempt.verdict === 'keep' ? 0 : 3, result: { attempt, ...revert, ...summarize(run) } };
 }
 
-function audit(args) {
+async function audit(args) {
   const flags = parseArgs(args, ['cmd', 'id', 'json']);
   required(flags, ['cmd']);
   const run = load(flags.id, MEASURED_MODES);
+  if ([run.check, run.measure].some((used) => used?.trim() === flags.cmd.trim())) throw new UsageError('the audit needs a check that the attempts were not scored with');
   const head = cleanHead();
   // After a revert HEAD is a new commit with the best commit's tree, so compare trees, not ids.
   if (git(['rev-parse', 'HEAD^{tree}']) !== git(['rev-parse', `${run.best.commit}^{tree}`])) throw new Error(`HEAD does not match the best commit ${run.best.commit}; revert the rejected attempts first`);
-  const checked = runShell(flags.cmd, run.timeout_ms);
+  const checked = await runShell(flags.cmd, run.timeout_ms);
   const error = checked.ok ? changedSince(head) : checked.error;
   run.audit = { commit: run.best.commit, cmd: flags.cmd, ok: !error, ...(error ? { error } : {}) };
   save(run);
@@ -239,15 +250,16 @@ if (isMainModule(import.meta.url)) {
   if (!name || name === 'help' || name === '--help') {
     process.stdout.write(USAGE);
   } else {
+    unwindOnSignals();
     try {
       if (!Object.hasOwn(COMMANDS, name)) throw new UsageError(`unknown command: ${name}`);
-      const { code, result } = COMMANDS[name](args);
+      const { code, result } = await COMMANDS[name](args);
       if (args.includes('--json')) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
       else print(result);
       process.exitCode = code;
     } catch (error) {
       process.stderr.write(`xm extreme: ${error.message}\n${error instanceof UsageError ? `\n${USAGE}` : ''}`);
-      process.exitCode = error instanceof UsageError ? 2 : 1;
+      process.exitCode = error.exitCode ?? (error instanceof UsageError ? 2 : 1);
     }
   }
 }

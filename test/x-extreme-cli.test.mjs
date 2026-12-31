@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -127,6 +127,30 @@ describe('xm extreme', () => {
     expect(xme('audit', '--cmd', 'true').code).toBe(0);
   }, 20_000);
 
+  test('the revert command stops when a restored file would replace an untracked or ignored one', () => {
+    commit({ 'gone.js': 'old', 'gone.tmp': 'old' });
+    init('--runs', '1');
+    rmSync(join(repo, 'gone.js'));
+    rmSync(join(repo, 'gone.tmp'));
+    commit({ 'work.js': work(0, 'wrong'), '.gitignore': '.xm/\n*.tmp\n' });
+    const { revert_command: command } = xme('measure', '--note', 'deleted files').json;
+    const revert = () => spawnSync(command, { cwd: repo, shell: true }).status;
+    for (const name of ['gone.js', 'gone.tmp']) {
+      writeFileSync(join(repo, name), 'draft');
+      expect(revert()).not.toBe(0);
+      expect(readFileSync(join(repo, name), 'utf8')).toBe('draft');
+      rmSync(join(repo, name));
+    }
+    expect(revert()).toBe(0);
+    expect(readFileSync(join(repo, 'gone.tmp'), 'utf8')).toBe('old');
+  }, 20_000);
+
+  test('audit refuses the commands that the attempts were scored with', () => {
+    init('--runs', '1');
+    expect(xme('audit', '--cmd', ' node check.js ')).toMatchObject({ code: 2 });
+    expect(xme('status').json.audit).toBe('missing');
+  }, 20_000);
+
   test('refuses uncommitted work, an unchanged HEAD, and an invalid baseline', () => {
     init('--runs', '1');
     expect(xme('measure', '--note', 'same').stderr).toContain('current best commit');
@@ -179,6 +203,21 @@ describe('smaller', () => {
     expect(measured.code).toBe(3);
     expect(measured.json.attempt.reason).toContain('did not go down');
   }, 20_000);
+  test('code removed outside the scope neither counts nor hides code moved there', () => {
+    commit({ 'other.js': long, 'third.js': long });
+    start();
+    commit({ 'other.js': '' });
+    expect(xme('measure', '--note', 'unrelated')).toMatchObject({ code: 3, json: { reduction: 0, goal_met: false } });
+    commit({ 'app.js': "module.exports = require('./third.js');\n", 'third.js': `${long}${long.replace(/\b([abc])\b/g, '$12')}` });
+    expect(xme('measure', '--note', 'moved behind a removal').code).toBe(3);
+  }, 20_000);
+  test('a reduction equal to the goal meets it', () => {
+    for (let n = 1; n < 100; n++) {
+      const run = (left) => summarize({ mode: 'smaller', goal: parseReduction(`${n}%`), baseline: { times: [100] }, best: { commit: 'b', times: [left] }, attempts: [] });
+      expect(run(100 - n).goal_met).toBe(true);
+      expect(run(101 - n).goal_met).toBe(false);
+    }
+  });
 });
 
 describe('break', () => {
@@ -195,6 +234,22 @@ describe('break', () => {
     expect(claim('echo other; exit 1', 'true').json.claim.evidence).toMatchObject({ hits: 0, other_failures: 3 });
     expect(xme('status').json.verdicts).toEqual({ reproduced: 1, unconfirmed: 2 });
     expect(xme('measure', '--note', 'x')).toMatchObject({ code: 2 });
+  }, 20_000);
+  test('a timeout is not the symptom, and it stops every process of the command', async () => {
+    xme('open', '--mode', 'break', '--target', 'app');
+    const stress = 'echo LOST; (sleep 2; echo late >> .xm/late) & wait';
+    const tried = xme('try', '--claim', 'c', '--stress', stress, '--control', 'true', '--expect', 'LOST', '--runs', '3', '--timeout-ms', '300');
+    expect(tried.json.claim).toMatchObject({ verdict: 'unconfirmed', evidence: { hits: 0, other_failures: 3 } });
+    await Bun.sleep(2500);
+    expect(existsSync(join(repo, '.xm', 'late'))).toBe(false);
+  }, 20_000);
+  test('text that a crash report quotes from the script is not the symptom', () => {
+    xme('open', '--mode', 'break', '--target', 'app');
+    writeFileSync(join(repo, '.xm', 'stress.js'), "if (missing() === 1) throw new Error('LOST');\n");
+    const claim = (stress) => xme('try', '--claim', 'c', '--stress', stress, '--control', 'true', '--expect', 'LOST', '--runs', '3').json.claim.verdict;
+    expect(claim('node .xm/stress.js')).toBe('unconfirmed');
+    writeFileSync(join(repo, '.xm', 'stress.js'), "throw new Error('LOST');\n");
+    expect(claim('node .xm/stress.js')).toBe('reproduced');
   }, 20_000);
 });
 
@@ -214,13 +269,37 @@ describe('bugs', () => {
     expect(attempt(fix)).toMatchObject({ code: 0, json: { claim: { verdict: 'caught' }, caught: 1, open_cases: [] } });
     expect(git('worktree', 'list').split('\n')).toHaveLength(1);
   }, 20_000);
+  test.each(['node prop.js', 'bun prop.js'])('the assertion quoted in a crash of %s is not a caught bug', (cmd) => {
+    commit({ 'abs.js': 'module.exports = {};\n' }, 'feature');
+    commit({ 'abs.js': 'module.exports = { abs: Math.abs };\n' }, 'fix');
+    const fix = git('rev-parse', 'HEAD');
+    xme('open', '--mode', 'bugs', '--target', 'abs', '--case', fix);
+    commit({ 'prop.js': "const lib = require('./abs.js');\nif (lib.abs(-1) !== 1) throw new Error('PROPERTY');\n" });
+    const tried = xme('try', '--case', fix, '--tests', 'prop.js', '--cmd', cmd, '--expect', 'PROPERTY');
+    expect(tried.json.claim).toMatchObject({ verdict: 'missed', reason: expect.stringContaining('without the expected text') });
+  }, 20_000);
+  test.each(['SIGTERM', 'SIGINT'])('%s stops the command and removes the temporary checkout', async (signal) => {
+    commit({ 'abs.js': '1' }, 'fix');
+    const fix = git('rev-parse', 'HEAD');
+    xme('open', '--mode', 'bugs', '--target', 'abs', '--case', fix);
+    const cmd = `echo up > ${join(repo, '.xm', 'up')}; sleep 2; echo late > ${join(repo, '.xm', 'late')}`;
+    const child = spawn('node', [CLI, 'try', '--case', fix, '--tests', 'abs.js', '--cmd', cmd, '--expect', 'X'], { cwd: repo, stdio: 'ignore' });
+    const exited = new Promise((done) => child.on('exit', (code) => done(code)));
+    while (!existsSync(join(repo, '.xm', 'up'))) await Bun.sleep(20);
+    child.kill(signal);
+    expect(await exited).toBe(signal === 'SIGINT' ? 130 : 143);
+    expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+    await Bun.sleep(2300);
+    expect(existsSync(join(repo, '.xm', 'late'))).toBe(false);
+    expect(xme('status').json.claims).toBe(0);
+  }, 20_000);
 });
 
 describe('prove', () => {
   const checker = `const f = require('./clamp.js');
-let checked = 0, counterexample = null;
-for (let n = -5; n < 5 && counterexample === null; n++) { checked++; if (f(n) < 0) counterexample = n; }
-console.log(JSON.stringify({ checked, counterexample }));
+let counterexample = null;
+for (let n = -5; n < 5 && counterexample === null; n++) { console.log(JSON.stringify({ case: n })); if (f(n) < 0) counterexample = n; }
+console.log(JSON.stringify({ counterexample }));
 process.exit(counterexample === null ? 0 : 1);
 `;
   const claim = (domain, patch = '.xm/broken.patch') => xme('try', '--claim', 'never negative', '--domain', domain, '--cmd', 'node verify.js', '--checker', 'verify.js', '--broken', patch);
@@ -237,19 +316,25 @@ process.exit(counterexample === null ? 0 : 1);
   test('proves a full domain only when the checker catches a broken version', () => {
     breakWith('clamp.js', 'module.exports = (n) => n;\n');
     expect(claim('10')).toMatchObject({ code: 0, json: { claim: { verdict: 'proved' } } });
-    expect(claim('11').json.claim).toMatchObject({ verdict: 'unproven', reason: 'the checker covered 10 of 11 cases' });
+    expect(claim('11').json.claim).toMatchObject({ verdict: 'unproven', reason: 'the checker covered 10 different cases, and the domain has 11' });
     breakWith('clamp.js', 'module.exports = (n) => Math.max(1, n);\n');
     expect(claim('10').json.claim.reason).toContain('its pass proves nothing');
     breakWith('verify.js', '');
     expect(claim('10').stderr).toContain('edits the checker');
+  }, 20_000);
+  test('a repeated input does not fill the domain', () => {
+    commit({ 'verify.js': checker.replace('{ case: n }', '{ case: Math.abs(n) }') });
+    breakWith('clamp.js', 'module.exports = (n) => n;\n');
+    expect(claim('10').json.claim).toMatchObject({ verdict: 'unproven', reason: 'the checker covered 6 different cases, and the domain has 10' });
   }, 20_000);
   test('reports a repeatable counterexample', () => {
     breakWith('clamp.js', 'module.exports = (n) => n;\n');
     commit({ 'clamp.js': 'module.exports = (n) => n;\n' });
     expect(claim('10')).toMatchObject({ code: 0, json: { claim: { verdict: 'counterexample', evidence: { counterexample: -5 } } } });
   }, 20_000);
-  test('parseReport takes the last report line', () => {
-    expect(parseReport('log\n{"checked":1,"counterexample":null}\nnull\ndone')).toEqual({ checked: 1, counterexample: null });
-    expect(parseReport('{"checked":1}')).toBeNull();
+  test('parseReport counts different cases and takes the last result', () => {
+    expect(parseReport('log\n{"case":1}\n{"case":1}\n{"case":[2]}\n{"counterexample":null}\nnull\ndone')).toEqual({ checked: 2, counterexample: null });
+    expect(parseReport('{"case":1}')).toBeNull();
+    expect(parseReport('{"checked":1,"counterexample":null}')).toEqual({ checked: 0, counterexample: null });
   });
 });

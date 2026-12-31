@@ -1,6 +1,6 @@
 /** Helpers shared by the measured and the evidence modes of `xm extreme`. */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -9,6 +9,26 @@ const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 
 export class UsageError extends Error {}
+
+class Interrupted extends Error {
+  constructor({ name, exitCode }) {
+    super(`stopped by ${name}`);
+    this.exitCode = exitCode;
+  }
+}
+
+let stopRunning = null;
+let interruption = null;
+
+/** Lets a signal stop the running command and unwind through `finally`, so no process or checkout stays behind. */
+export function unwindOnSignals() {
+  for (const [name, exitCode] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+    process.on(name, () => {
+      interruption ??= { name, exitCode };
+      stopRunning?.();
+    });
+  }
+}
 
 const REPEATABLE = ['protect', 'scope', 'exclude', 'case', 'tests', 'broken', 'checker'];
 
@@ -49,16 +69,53 @@ export function cleanHead() {
   return git(['rev-parse', 'HEAD']).trim();
 }
 
-export const tail = (result) => `${result.stdout ?? ''}${result.stderr ?? ''}`.trim().slice(-OUTPUT_TAIL_CHARS);
-
-export function runShell(command, timeout, cwd) {
+/**
+ * Runs the command in its own process group, because a timeout that kills only
+ * the shell leaves its children running into the next measurement.
+ */
+export async function runShell(command, timeout, cwd) {
   const started = process.hrtime.bigint();
-  const result = spawnSync(command, { cwd, shell: true, encoding: 'utf8', timeout, maxBuffer: MAX_OUTPUT_BYTES });
+  const child = spawn(command, { cwd, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const chunks = { stdout: [], stderr: [] };
+  let bytes = 0;
+  let stopped = null;
+  const stop = (reason) => {
+    stopped ??= reason;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+    child.stdout.destroy();
+    child.stderr.destroy();
+  };
+  for (const name of ['stdout', 'stderr']) {
+    child[name].on('data', (chunk) => {
+      chunks[name].push(chunk);
+      bytes += chunk.length;
+      if (bytes > MAX_OUTPUT_BYTES) stop('too much output');
+    });
+  }
+  const timer = setTimeout(() => stop(`timed out after ${timeout} ms`), timeout);
+  stopRunning = () => stop('interrupted');
+  if (interruption) stopRunning();
+  let status;
+  let signal;
+  try {
+    [status, signal] = await new Promise((done, fail) => {
+      child.on('error', fail);
+      child.on('close', (...result) => done(result));
+    });
+  } finally {
+    clearTimeout(timer);
+    stopRunning = null;
+  }
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
-  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
-  if (result.status === 0) return { ok: true, ms, output };
-  const cause = result.error?.message ?? (result.signal ? `signal ${result.signal}` : `exit ${result.status}`);
-  return { ok: false, ms, output, error: `${cause}: ${command}\n${tail(result)}` };
+  if (interruption) throw new Interrupted(interruption);
+  const output = Buffer.concat([...chunks.stdout, ...chunks.stderr]).toString('utf8');
+  if (status === 0 && !stopped) return { ok: true, ms, output };
+  const cause = stopped ?? (signal ? `signal ${signal}` : `exit ${status}`);
+  return { ok: false, stopped: Boolean(stopped), ms, output, error: `${cause}: ${command}\n${output.trim().slice(-OUTPUT_TAIL_CHARS)}` };
 }
 
 /** An error when a command moved HEAD or left changes, because the result then no longer describes the commit. */
