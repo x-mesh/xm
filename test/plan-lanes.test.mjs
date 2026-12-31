@@ -523,3 +523,139 @@ describe('xm build progress lanes: review fixes', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 });
+
+// A and C list the same file without a dependency, D codes against the contract of B, E needs
+// the output of B, and N has no check of its own.
+function dispatchPlan() {
+  const plan = envelope();
+  const task = (id, files, extra = {}) => ({ id, title: id, depends_on: [], requirement_refs: ['R1'], expected_files: files, done_criteria: ['done'], verify_commands: ['true'], ...extra });
+  plan.tasks = [
+    task('A', ['src/a.txt']), task('B', ['src/b.txt']), task('C', ['src/a.txt', 'src/c.txt']),
+    task('D', ['src/d.txt'], { depends_on: ['B'], contract_deps: ['B'], verify_commands: ['grep -q api src/b.txt'] }),
+    task('E', ['src/e.txt'], { depends_on: ['B'] }), task('N', ['src/n.txt'], { depends_on: ['A'], verify_commands: undefined }),
+  ];
+  plan.steps = [['A', 'B'], ['C', 'D'], ['E'], ['N']];
+  return plan;
+}
+const next = (ctx) => json(progress(ctx, 'next'));
+function laneMerged(ctx, id, path, content) {
+  writeFileSync(join(path, 'src', id.toLowerCase() + '.txt'), content);
+  const verified = progress(ctx, 'verify', id);
+  expect(verified.code, verified.stderr + verified.stdout).toBe(0);
+  const merged = progress(ctx, 'merge', id);
+  expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+}
+function setupDispatch(plan) {
+  const ctx = setup(plan);
+  writeFileSync(join(ctx.cwd, 'src', 'keep.txt'), 'k\n');
+  git(ctx.cwd, 'add', 'src/keep.txt');
+  git(ctx.cwd, 'commit', '-qm', 'src');
+  return ctx;
+}
+
+describe('xm build progress next', () => {
+  test('releases a task when what it waits for is verified, not when a step ends', () => {
+    const ctx = setupDispatch(dispatchPlan());
+    try {
+      expect(next(ctx)).toMatchObject({ start: ['A', 'B', 'D'], running: [], done: false });
+      const paths = Object.fromEntries(['A', 'B', 'D'].map((id) => [id, startLane(ctx, id)]));
+      expect(next(ctx)).toMatchObject({ start: [], running: ['A', 'B', 'D'] });
+      const early = progress(ctx, 'start', 'C');
+      expect(early.code).toBe(1);
+      expect(early.stderr).toContain('A of an earlier step is not verified');
+      // B is still running, and C starts from a root that holds the work of A.
+      laneMerged(ctx, 'A', paths.A, 'a\n');
+      expect(next(ctx).start).toEqual(['C']);
+      const c = startLane(ctx, 'C');
+      expect(readFileSync(join(c, 'src', 'a.txt'), 'utf8')).toBe('a\n');
+      laneMerged(ctx, 'B', paths.B, 'api\n');
+      expect(next(ctx).start).toEqual(['E']);
+      laneMerged(ctx, 'D', paths.D, 'd\n');
+      laneMerged(ctx, 'C', c, 'c\n');
+      laneMerged(ctx, 'E', startLane(ctx, 'E'), 'e\n');
+      // N has no check of its own, so it runs alone and in the root.
+      expect(next(ctx).start).toEqual(['N']);
+      expect(startLane(ctx, 'N')).toBeUndefined();
+      writeFileSync(join(ctx.cwd, 'src', 'n.txt'), 'n\n');
+      expect(json(progress(ctx, 'verify', 'N')).status).toBe('verified');
+      expect(next(ctx)).toMatchObject({ start: [], running: [], done: true });
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a contract consumer is verified only with the merged work of its producer', () => {
+    const ctx = setupDispatch(dispatchPlan());
+    try {
+      const b = startLane(ctx, 'B');
+      const d = startLane(ctx, 'D');
+      writeFileSync(join(d, 'src', 'd.txt'), 'd\n');
+      const early = progress(ctx, 'verify', 'D');
+      expect(early.code).toBe(1);
+      expect(early.stderr).toContain('written against the contract of B, not verified yet');
+      laneMerged(ctx, 'B', b, 'api\n');
+      writeFileSync(join(d, 'src', 'stray.txt'), 'x\n');
+      const stray = progress(ctx, 'verify', 'D');
+      expect(stray.code).toBe(1);
+      expect(stray.stderr).toContain('outside its expected_files: src/stray.txt');
+      rmSync(join(d, 'src', 'stray.txt'));
+      expect(json(progress(ctx, 'verify', 'D')).status).toBe('lane_verified');
+      expect(readFileSync(join(d, 'src', 'b.txt'), 'utf8')).toBe('api\n');
+      expect(json(progress(ctx, 'merge', 'D')).status).toBe('verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a producer change that conflicts with the consumer lane gives merge_conflict and a clean lane', () => {
+    const ctx = setupDispatch(dispatchPlan());
+    try {
+      const b = startLane(ctx, 'B');
+      const d = startLane(ctx, 'D');
+      laneMerged(ctx, 'B', b, 'api\n');
+      // Someone commits to the consumer's file in the root while its lane is open.
+      writeFileSync(join(ctx.cwd, 'src', 'd.txt'), 'root\n');
+      git(ctx.cwd, 'add', 'src/d.txt');
+      git(ctx.cwd, 'commit', '-qm', 'root d');
+      writeFileSync(join(d, 'src', 'd.txt'), 'lane\n');
+      const conflict = progress(ctx, 'verify', 'D');
+      expect(conflict.code).toBe(2);
+      expect(json(conflict)).toMatchObject({ status: 'merge_conflict', task: 'D', lane_path: d });
+      expect(hasMergeHead(d)).toBe(false);
+      expect(readFileSync(join(d, 'src', 'd.txt'), 'utf8')).toBe('lane\n');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('merge repeats the commands only when the root differs from what the lane was checked with', () => {
+    const plan = dispatchPlan();
+    const count = 'echo run >> "$RUNS"';
+    for (const task of plan.tasks) if (['A', 'B'].includes(task.id)) task.verify_commands = [count];
+    const ctx = setupDispatch(plan);
+    const runs = join(ctx.aux, 'runs');
+    ctx.env.RUNS = runs;
+    const total = () => readFileSync(runs, 'utf8').trim().split('\n').length;
+    try {
+      const a = startLane(ctx, 'A');
+      const b = startLane(ctx, 'B');
+      writeFileSync(join(a, 'src', 'a.txt'), 'a\n');
+      writeFileSync(join(b, 'src', 'b.txt'), 'api\n');
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+      expect(progress(ctx, 'verify', 'B').code).toBe(0);
+      expect(total()).toBe(2);
+      expect(progress(ctx, 'merge', 'A').code).toBe(0);
+      expect(total()).toBe(2);
+      // The merge of A moved the root, so B was not checked with this tree.
+      expect(progress(ctx, 'merge', 'B').code).toBe(0);
+      expect(total()).toBe(3);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('without lanes a step waits for the whole step before it', () => {
+    const plan = dispatchPlan();
+    delete plan.execution;
+    const ctx = setupDispatch(plan);
+    try {
+      expect(next(ctx).start).toEqual(['A', 'B']);
+      expect(progress(ctx, 'start', 'A').code).toBe(0);
+      writeFileSync(join(ctx.cwd, 'src', 'a.txt'), 'a\n');
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+      expect(next(ctx).start).toEqual(['B']);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+});

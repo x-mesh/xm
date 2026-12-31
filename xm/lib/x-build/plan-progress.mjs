@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { modifyJSON, readJSON, writeMD, exitFail } from './core.mjs';
 import { cmdMerge, isLaneTask, startLane, verifyLane } from './plan-lanes.mjs';
+import { schedule } from './plan-schedule.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -454,12 +455,28 @@ async function cmdShow(args, json) {
   } else process.stdout.write(text);
 }
 
+async function cmdNext(args, json) {
+  const session = await loadSession(args);
+  requireExecutable(session);
+  const next = schedule(session.plan, readProgress(session).tasks, stateForPlan);
+  if (json) {
+    console.log(JSON.stringify({ plan_id: session.runId, ...next }, null, 2));
+    return;
+  }
+  if (next.done) console.log('Every task is verified.');
+  else {
+    console.log('Start now: ' + (next.start.join(', ') || 'none'));
+    console.log('Running: ' + (next.running.join(', ') || 'none'));
+  }
+}
+
 export async function cmdProgress(args = []) {
   const [sub, ...rest] = args;
   const json = rest.includes('--json');
   if (sub === 'start') return cmdStart(rest, json);
   if (sub === 'verify') return cmdVerify(rest, json);
+  if (sub === 'next') return cmdNext(rest, json);
   if (sub === 'show') return cmdShow(rest, json);
   if (sub === 'merge') return cmdMerge(rest, json);
-  return fail('Usage: xm build progress <start|verify|show|merge> --plan <run-id> [--task <id>] [--json]');
+  return fail('Usage: xm build progress <next|start|verify|show|merge> --plan <run-id> [--task <id>] [--json]');
 }

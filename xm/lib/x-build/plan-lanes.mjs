@@ -1,4 +1,4 @@
-/** Lane mode of `xm build progress`: each task of a multi-task step runs in its own git worktree, and the root merges the lanes one at a time. */
+/** Lane mode of `xm build progress`: each task that can run beside another one runs in its own git worktree, and the root merges the lanes one at a time. */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -7,21 +7,15 @@ import {
   VERIFY_FAILED, fail, gitHead, hashFiles, loadSession, ownCommands, readProgress, recordVerification,
   requireExecutable, requireTask, runCommand, stateForPlan, taskHash, writeTasks,
 } from './plan-progress.mjs';
+import { runsInLane, unmet } from './plan-schedule.mjs';
 
 const LANE_STATES = ['in_progress', 'lane_verified', 'merge_conflict'];
-
-// Index of the step that runs the task in a lane, or -1.
-function laneStep(plan, taskId) {
-  if (plan.execution?.lanes !== true) return -1;
-  const index = plan.steps.findIndex((step) => step.includes(taskId));
-  return index >= 0 && plan.steps[index].length > 1 ? index : -1;
-}
 
 // A merged lane task is a root task from then on: start and verify run in the root. So is a
 // task that was started in the root before the plan turned lanes on: execution is not part of
 // the task hash, so its record stays valid and has no lane to verify in.
 export function isLaneTask(plan, task, record) {
-  if (laneStep(plan, task.id) < 0 || record?.lane?.merged_at) return false;
+  if (!runsInLane(plan, task.id) || record?.lane?.merged_at) return false;
   return !record || Boolean(record.lane) || record.task_hash !== taskHash(task);
 }
 
@@ -87,6 +81,10 @@ function rootTrackedChanges(root) {
   return changedPaths(root, { untracked: false }).filter((path) => path !== '.xm' && !path.startsWith('.xm/'));
 }
 
+function isAncestor(cwd, commit, of) {
+  return git(cwd, ['merge-base', '--is-ancestor', commit, of]).status === 0;
+}
+
 function hasMergeHead(root) {
   return git(root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status === 0;
 }
@@ -109,18 +107,15 @@ function rootBranch(root) {
 
 export async function startLane(session, task, json) {
   const records = readProgress(session).tasks;
-  const stepIndex = laneStep(session.plan, task.id);
-  const open = session.plan.steps.slice(0, stepIndex).flat()
-    .filter((id) => stateForPlan(records, session.plan.tasks.find((item) => item.id === id)) !== 'verified');
+  const open = unmet(session.plan, records, task.id, stateForPlan);
   if (open.length) fail('lane task ' + task.id + ' cannot start: ' + open.join(', ') + ' of an earlier step ' + (open.length > 1 ? 'are' : 'is') + ' not verified; a lane branches from the commit that holds their work, so verify them first');
   if (gitOut(session.root, ['ls-files', '--', '.xm']).trim()) fail('lane task ' + task.id + ' cannot start: .xm/ is tracked by git in ' + session.root + '; lanes keep progress in the untracked .xm/ of the root. Untrack it (`git rm -r --cached .xm` and add .xm/ to .gitignore) first');
   const dirty = rootTrackedChanges(session.root);
   if (dirty.length) fail('lane task ' + task.id + ' cannot start: the repository root has uncommitted changes to ' + dirty.join(', ') + '; lanes branch from HEAD, so commit them first');
 
-  // Every lane of a step branches from the same commit: the root HEAD when the first lane of the
-  // step was created. It is stored only after that lane exists, so a failed first start leaves
-  // no base behind and a retry branches from the HEAD of then.
-  const base = readProgress(session).step_bases?.[stepIndex] || gitHead(session.root);
+  // A lane branches from the root HEAD of now, which holds every task it waited for. Starting
+  // again reuses the worktree, so the base stays the commit that worktree was cut from.
+  const base = records[task.id]?.lane?.base || gitHead(session.root);
   const branch = laneBranch(session, task);
   const acquired = gk(session.root, ['worktree', 'acquire', branch, '--from', base, '--json']);
   const reported = acquired.envelope?.result?.path;
@@ -129,8 +124,6 @@ export async function startLane(session, task, json) {
   const hashedNow = hashFiles(path, task.expected_files);
   modifyJSON(session.progressPath, (stored) => {
     const data = stored && stored.tasks ? stored : { schema_version: 1, plan_id: session.runId, tasks: {} };
-    data.step_bases = data.step_bases || {};
-    if (!data.step_bases[stepIndex]) data.step_bases[stepIndex] = base;
     const tracked = data.tasks[task.id]?.baseline_files || {};
     data.tasks[task.id] = {
       task_hash: taskHash(task), state: 'in_progress', started_at: new Date().toISOString(),
@@ -152,6 +145,40 @@ export async function startLane(session, task, json) {
   console.log('then `' + progressCommand(session, 'merge', task) + '` merges it into the root.');
 }
 
+// Commits the lane's uncommitted work after checking that the lane changes only its own files.
+function commitLane(session, task, lane, again) {
+  const { root } = session;
+  const { path } = lane;
+  const uncommitted = changedPaths(path, { untracked: true });
+  const laneTip = gitOut(path, ['rev-parse', 'HEAD']).trim();
+  const mergeBase = gitOut(root, ['merge-base', gitHead(root), laneTip]).trim();
+  const committed = gitOut(root, ['diff', '--name-only', '-z', mergeBase, laneTip]).split('\0').filter(Boolean);
+  const outside = [...new Set([...uncommitted, ...committed])].filter((file) => !task.expected_files.includes(file));
+  if (outside.length) fail('the lane of ' + task.id + ' changes files outside its expected_files: ' + outside.join(', ') + '; restore them in ' + path + ' (a committed change needs a commit that reverts it), then run `' + again + '`');
+  if (!uncommitted.length) return;
+  const made = gk(path, ['commit', '-m', laneCommitMessage(task), '--', ...uncommitted]);
+  if (!made.ok) fail('`git-kit commit` in lane ' + path + ' failed: ' + made.message);
+}
+
+// Brings the lane up to the root before its commands run. A consumer that started beside its
+// contract producer needs the producer's work for its commands. For every lane, commands that
+// ran on the tree the merge will produce do not have to run again at the merge.
+function updateLane(session, task, lane, json) {
+  const records = readProgress(session).tasks;
+  const again = progressCommand(session, 'verify', task);
+  const open = session.plan.tasks.filter((other) => task.contract_deps?.includes(other.id) && stateForPlan(records, other) !== 'verified').map((other) => other.id);
+  if (open.length) fail('task ' + task.id + ' was written against the contract of ' + open.join(', ') + ', not verified yet; merge ' + open.join(', ') + ' first, then run `' + again + '`');
+  const head = gitHead(session.root);
+  if (isAncestor(lane.path, head, 'HEAD')) return;
+  commitLane(session, task, lane, again);
+  const merged = git(lane.path, ['merge', '--no-ff', '-m', 'chore(lane): update from the root (' + task.id + ')', head]);
+  if (!merged.error && merged.status === 0) return;
+  const detail = String(merged.stdout || merged.stderr || merged.error?.message || '').trim();
+  if (!hasMergeHead(lane.path)) fail('merging the root into lane ' + lane.path + ' failed: ' + detail);
+  gitOut(lane.path, ['merge', '--abort']);
+  return reportConflict(session, task, lane, detail, json);
+}
+
 export function verifyLane(session, task, record, json) {
   if (!record || !LANE_STATES.includes(record.state) || !record.lane) fail('task ' + task.id + ' has no lane record; run `' + progressCommand(session, 'start', task) + '` first');
   if (record.task_hash !== taskHash(task)) fail('plan task ' + task.id + ' changed since start; run `xm build progress start` again');
@@ -159,6 +186,8 @@ export function verifyLane(session, task, record, json) {
   if (!existsSync(path)) fail('lane worktree of ' + task.id + ' not found at ' + path + '; run `' + progressCommand(session, 'start', task) + '` to acquire it again');
   const current = hashFiles(path, task.expected_files);
   if (!task.expected_files.some((file) => current[file] !== record.baseline_files[file])) fail('no expected file changed in lane ' + path + ' since start of ' + task.id);
+  updateLane(session, task, record.lane, json);
+  const verifiedHead = gitHead(path);
   for (const command of ownCommands(task)) {
     const result = runCommand(session, command, path);
     if (result.status === 0 && !result.error) continue;
@@ -174,7 +203,7 @@ export function verifyLane(session, task, record, json) {
     return exitFail(VERIFY_FAILED, 'verification failed');
   }
   modifyJSON(session.progressPath, (data) => {
-    data.tasks[task.id] = { ...data.tasks[task.id], state: 'lane_verified', lane_verified_at: new Date().toISOString(), lane_verified_files: current };
+    data.tasks[task.id] = { ...data.tasks[task.id], state: 'lane_verified', lane_verified_at: new Date().toISOString(), lane_verified_files: current, lane_verified_head: verifiedHead };
     return data;
   });
   writeTasks(session);
@@ -244,7 +273,7 @@ export async function cmdMerge(args, json) {
   const task = requireTask(session, args);
   const records = readProgress(session).tasks;
   const record = records[task.id];
-  if (laneStep(session.plan, task.id) < 0) fail('task ' + task.id + ' is not a lane task: merge applies to a task of a multi-task step in a plan with execution.lanes');
+  if (!runsInLane(session.plan, task.id)) fail('task ' + task.id + ' is not a lane task: merge applies to a task that can run beside another one in a plan with execution.lanes');
   if (record?.lane?.merged_at) fail('the lane of ' + task.id + ' was merged at ' + record.lane.merged_at + '; verify it in the root with `' + progressCommand(session, 'verify', task) + '`');
   if (!isLaneTask(session.plan, task, record)) fail('task ' + task.id + ' was started in the repository root before the plan turned lanes on; verify it there with `' + progressCommand(session, 'verify', task) + '`');
   if (!record || record.task_hash !== taskHash(task)) fail('task ' + task.id + ' has no record for the plan as it is now; run `' + progressCommand(session, 'start', task) + '` first');
@@ -271,6 +300,24 @@ function abortMerge(session, before) {
   }
 }
 
+function reportConflict(session, task, lane, message, json) {
+  const { branch, path } = lane;
+  modifyJSON(session.progressPath, (data) => {
+    data.tasks[task.id] = { ...data.tasks[task.id], state: 'merge_conflict', merge_conflict_at: new Date().toISOString() };
+    return data;
+  });
+  writeTasks(session);
+  const target = rootBranch(session.root);
+  const recover = ['git -C ' + path + ' merge ' + target + '  # resolve the conflicts and commit', progressCommand(session, 'verify', task), progressCommand(session, 'merge', task)];
+  if (json) console.log(JSON.stringify({ status: 'merge_conflict', plan_id: session.runId, task: task.id, lane_branch: branch, lane_path: path, root_branch: target, message, recover }, null, 2));
+  else {
+    console.error('merge of lane ' + branch + ' into ' + target + ' conflicts (' + message + '); the root is unchanged.');
+    console.error('Recover in the lane:');
+    recover.forEach((command, index) => console.error('  ' + (index + 1) + '. ' + command));
+  }
+  return exitFail(VERIFY_FAILED, 'merge conflict');
+}
+
 function mergeLane(session, task, record, json) {
   const { root } = session;
   const { branch, path } = record.lane;
@@ -288,14 +335,14 @@ function mergeLane(session, task, record, json) {
   if (!uncommitted.length && laneTip !== record.lane.base && git(root, ['merge-base', '--is-ancestor', laneTip, before]).status === 0) {
     return concludeMerge(session, task, record.lane, before, json, { recovered: true });
   }
-  const mergeBase = gitOut(root, ['merge-base', before, laneTip]).trim();
-  const committed = gitOut(root, ['diff', '--name-only', '-z', mergeBase, laneTip]).split('\0').filter(Boolean);
-  const outside = [...new Set([...uncommitted, ...committed])].filter((file) => !task.expected_files.includes(file));
-  if (outside.length) fail('the lane of ' + task.id + ' changes files outside its expected_files: ' + outside.join(', ') + '; restore them in ' + path + ' (a committed change needs a commit that reverts it), then run `' + again + '`');
-  if (uncommitted.length) {
-    const committedLane = gk(path, ['commit', '-m', laneCommitMessage(task), '--', ...uncommitted]);
-    if (!committedLane.ok) fail('`git-kit commit` in lane ' + path + ' failed: ' + committedLane.message);
-  }
+  commitLane(session, task, record.lane, again);
+  // The lane held the whole root when its commands passed, and its files are the same now, so
+  // the merge produces the tree that was checked. An untracked file in the root is not part of
+  // that tree and can change the result, so then the commands run again. Ignored files are not
+  // compared.
+  const untracked = changedPaths(root, { untracked: true }).some((file) => !file.startsWith('.xm/'));
+  const checked = !untracked && record.lane_verified_head && isAncestor(root, before, record.lane_verified_head)
+    && Object.entries(hashFiles(path, task.expected_files)).every(([file, hash]) => record.lane_verified_files[file] === hash);
 
   const merged = gk(root, ['merge', branch, '--no-ai', '--no-ff', '--no-commit', '--json']);
   if (!merged.ok) {
@@ -306,24 +353,11 @@ function mergeLane(session, task, record, json) {
     if (!started && merged.envelope?.error?.code !== 'conflict' && merged.envelope?.state !== 'paused') {
       fail('`git-kit merge ' + branch + '` failed in ' + root + ': ' + merged.message);
     }
-    modifyJSON(session.progressPath, (data) => {
-      data.tasks[task.id] = { ...data.tasks[task.id], state: 'merge_conflict', merge_conflict_at: new Date().toISOString() };
-      return data;
-    });
-    writeTasks(session);
-    const target = rootBranch(root);
-    const recover = ['git -C ' + path + ' merge ' + target + '  # resolve the conflicts and commit', progressCommand(session, 'verify', task), again];
-    if (json) console.log(JSON.stringify({ status: 'merge_conflict', plan_id: session.runId, task: task.id, lane_branch: branch, lane_path: path, root_branch: target, message: merged.message, recover }, null, 2));
-    else {
-      console.error('merge of lane ' + branch + ' into ' + target + ' conflicts (' + merged.message + '); the root is unchanged.');
-      console.error('Recover in the lane:');
-      recover.forEach((command, index) => console.error('  ' + (index + 1) + '. ' + command));
-    }
-    return exitFail(VERIFY_FAILED, 'merge conflict');
+    return reportConflict(session, task, record.lane, merged.message, json);
   }
   if (!hasMergeHead(root)) fail('`git-kit merge ' + branch + '` reported ok but left no merge to commit in ' + root + '; check `git status` there');
 
-  for (const command of ownCommands(task)) {
+  for (const command of checked ? [] : ownCommands(task)) {
     const result = runCommand(session, command);
     if (result.status === 0 && !result.error) continue;
     const exit = result.status ?? (result.error?.code || result.signal || 'unknown');
