@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -662,6 +662,64 @@ describe('xm build progress next', () => {
       expect(progress(ctx, 'merge', 'A').code).toBe(1);
       expect(statuses(ctx).A).toBe('in_progress');
     } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('merge repeats the commands when only the mode of a checked file changed', () => {
+    const plan = dispatchPlan();
+    plan.tasks.find((task) => task.id === 'A').verify_commands = ['test -f src/a.txt && test ! -x src/a.txt'];
+    const ctx = setupDispatch(plan);
+    try {
+      const a = startLane(ctx, 'A');
+      writeFileSync(join(a, 'src', 'a.txt'), 'a\n');
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+      chmodSync(join(a, 'src', 'a.txt'), 0o755);
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stdout).toBe(2);
+      expect(existsSync(join(ctx.cwd, 'src', 'a.txt'))).toBe(false);
+      expect(statuses(ctx).A).toBe('lane_verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a root task of a lanes plan cannot start before the tasks it waits for', () => {
+    const plan = dispatchPlan();
+    const n = plan.tasks.find((task) => task.id === 'N');
+    n.depends_on = [];
+    n.expected_files = ['src/a.txt'];
+    const ctx = setupDispatch(plan);
+    try {
+      const early = progress(ctx, 'start', 'N');
+      expect(early.code).toBe(1);
+      expect(early.stderr).toContain('task N cannot start');
+      expect(statuses(ctx).N).toBe('pending');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a lane does not start while a finished root task has a new file outside HEAD', () => {
+    const ctx = setup();
+    try {
+      progress(ctx, 'start', 'P');
+      writeFileSync(join(ctx.cwd, 'src', 'p.txt'), 'p\n');
+      writeFileSync(join(ctx.cwd, 'notes.txt'), 'local\n');
+      expect(progress(ctx, 'verify', 'P').code).toBe(0);
+      const early = progress(ctx, 'start', 'A');
+      expect(early.code).toBe(1);
+      expect(early.stderr).toContain('src/p.txt');
+      expect(early.stderr).not.toContain('notes.txt');
+      git(ctx.cwd, 'add', 'src/p.txt');
+      git(ctx.cwd, 'commit', '-qm', 'P');
+      expect(existsSync(join(startLane(ctx, 'A'), 'src', 'p.txt'))).toBe(true);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('scheduling stays fast when every task names all earlier tasks as contract producers', () => {
+    const script = `
+      import { runsInLane, schedule } from ${JSON.stringify(join(import.meta.dirname, '..', 'x-build', 'lib', 'x-build', 'plan-schedule.mjs'))};
+      const ids = Array.from({ length: 60 }, (_, i) => 'T' + i);
+      const tasks = ids.map((id, i) => ({ id, depends_on: ids.slice(0, i), contract_deps: ids.slice(0, i), expected_files: [id], verify_commands: ['true'] }));
+      const plan = { tasks, steps: [ids], execution: { lanes: true } };
+      console.log(schedule(plan, {}, () => null).start.length, runsInLane(plan, 'T59'));`;
+    const result = spawnSync('node', ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 10_000 });
+    expect(result.stdout.trim(), result.stderr).toBe('60 true');
   }, TIMEOUT);
 
   test('a deferred task does not stop the tasks after it', () => {

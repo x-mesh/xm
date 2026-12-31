@@ -21,7 +21,11 @@ function predecessors(plan) {
     ...ordered.slice(0, index).filter((earlier) => conflicts(earlier, task)).map((earlier) => earlier.id),
   ])]));
   const contracts = new Map(ordered.map((task) => [task.id, task.contract_deps || []]));
-  const inherited = (id) => new Set([...direct.get(id), ...contracts.get(id).flatMap((producer) => [...inherited(producer)])]);
+  const known = new Map();
+  const inherited = (id) => {
+    if (!known.has(id)) known.set(id, new Set([...direct.get(id), ...contracts.get(id).flatMap((producer) => [...inherited(producer)])]));
+    return known.get(id);
+  };
   return new Map(ordered.map((task) => [task.id, inherited(task.id)]));
 }
 
@@ -42,8 +46,11 @@ export function runsInLane(plan, taskId) {
 // Tasks that must be done before the task can start, and are not. A deferred task is done: its
 // work is in the root and waits only for the plan-wide commands, which can need a later task.
 export function unmet(plan, records, taskId, stateForPlan) {
-  const state = byState(plan, records, stateForPlan);
-  return [...predecessors(plan).get(taskId)].filter((id) => !['verified', 'deferred'].includes(state(id)));
+  return unmetOf(predecessors(plan), byState(plan, records, stateForPlan), taskId);
+}
+
+function unmetOf(before, state, taskId) {
+  return [...before.get(taskId)].filter((id) => !['verified', 'deferred'].includes(state(id)));
 }
 
 export function schedule(plan, records, stateForPlan) {
@@ -53,7 +60,8 @@ export function schedule(plan, records, stateForPlan) {
   const running = ids.filter((id) => state(id) && !settled(id));
   const done = ids.every((id) => state(id) === 'verified');
   if (plan.execution?.lanes === true) {
-    return { start: ids.filter((id) => !state(id) && !unmet(plan, records, id, stateForPlan).length), running, done };
+    const before = predecessors(plan);
+    return { start: ids.filter((id) => !state(id) && !unmetOf(before, state, id).length), running, done };
   }
   // Without lanes every task edits the root, so a step waits for the whole step before it.
   const step = plan.steps.find((entry) => !entry.every(settled)) || [];

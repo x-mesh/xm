@@ -1,13 +1,13 @@
 /** Lane mode of `xm build progress`: each task that can run beside another one runs in its own git worktree, and the root merges the lanes one at a time. */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { exitFail, modifyJSON } from './core.mjs';
 import {
   VERIFY_FAILED, fail, gitHead, hashFiles, loadSession, ownCommands, readProgress, recordVerification,
-  requireExecutable, requireTask, runCommand, settledForPlan, stateForPlan, taskHash, writeTasks,
+  requireExecutable, requireTask, runCommand, settledForPlan, taskHash, writeTasks,
 } from './plan-progress.mjs';
-import { runsInLane, unmet } from './plan-schedule.mjs';
+import { runsInLane } from './plan-schedule.mjs';
 
 const LANE_STATES = ['in_progress', 'lane_verified', 'merge_conflict'];
 
@@ -107,10 +107,11 @@ function rootBranch(root) {
 
 export async function startLane(session, task, json) {
   const records = readProgress(session).tasks;
-  const open = unmet(session.plan, records, task.id, stateForPlan);
-  if (open.length) fail('lane task ' + task.id + ' cannot start: ' + open.join(', ') + ' of an earlier step ' + (open.length > 1 ? 'are' : 'is') + ' not verified; a lane branches from the commit that holds their work, so verify them first');
   if (gitOut(session.root, ['ls-files', '--', '.xm']).trim()) fail('lane task ' + task.id + ' cannot start: .xm/ is tracked by git in ' + session.root + '; lanes keep progress in the untracked .xm/ of the root. Untrack it (`git rm -r --cached .xm` and add .xm/ to .gitignore) first');
-  const dirty = rootTrackedChanges(session.root);
+  // Only the new files of finished plan tasks count: the user's own untracked files stay out of it.
+  const finished = new Set(session.plan.tasks.filter((other) => other.id !== task.id && settledForPlan(records, other)).flatMap((other) => other.expected_files));
+  const tracked = rootTrackedChanges(session.root);
+  const dirty = [...tracked, ...changedPaths(session.root, { untracked: true }).filter((file) => finished.has(file) && !tracked.includes(file))];
   if (dirty.length) fail('lane task ' + task.id + ' cannot start: the repository root has uncommitted changes to ' + dirty.join(', ') + '; lanes branch from HEAD, so commit them first');
 
   // A lane branches from the root HEAD of now, which holds every task it waited for. Starting
@@ -158,6 +159,23 @@ function ownChanges(session, task, lane, again) {
   return uncommitted;
 }
 
+// The git tree of the files in the lane, committed or not: names, content, modes, and links.
+// It is built in a copy of the index, so the lane's own index stays as the executor left it.
+function laneTree(path) {
+  const own = resolve(path, gitOut(path, ['rev-parse', '--git-path', 'index']).trim());
+  const copy = own + '.xm-tree-' + process.pid;
+  copyFileSync(own, copy);
+  try {
+    const run = (args) => spawnSync('git', args, { cwd: path, encoding: 'utf8', timeout: 30000, env: { ...process.env, GIT_INDEX_FILE: copy } });
+    const added = run(['add', '-A']);
+    const written = added.status === 0 ? run(['write-tree']) : added;
+    if (written.error || written.status !== 0) throw new Error(String(written.stderr || written.error?.message || '').trim());
+    return written.stdout.trim();
+  } finally {
+    rmSync(copy, { force: true });
+  }
+}
+
 function commitLane(session, task, lane, again) {
   const { path } = lane;
   const uncommitted = ownChanges(session, task, lane, again);
@@ -195,7 +213,7 @@ export function verifyLane(session, task, record, json) {
   const current = hashFiles(path, task.expected_files);
   if (!task.expected_files.some((file) => current[file] !== record.baseline_files[file])) fail('no expected file changed in lane ' + path + ' since start of ' + task.id);
   updateLane(session, task, record.lane, json);
-  const verifiedHead = gitHead(path);
+  const verifiedTree = laneTree(path);
   for (const command of ownCommands(task)) {
     const result = runCommand(session, command, path);
     if (result.status === 0 && !result.error) continue;
@@ -211,7 +229,7 @@ export function verifyLane(session, task, record, json) {
     return exitFail(VERIFY_FAILED, 'verification failed');
   }
   modifyJSON(session.progressPath, (data) => {
-    data.tasks[task.id] = { ...data.tasks[task.id], state: 'lane_verified', lane_verified_at: new Date().toISOString(), lane_verified_files: current, lane_verified_head: verifiedHead };
+    data.tasks[task.id] = { ...data.tasks[task.id], state: 'lane_verified', lane_verified_at: new Date().toISOString(), lane_verified_files: current, lane_verified_tree: verifiedTree };
     return data;
   });
   writeTasks(session);
@@ -344,13 +362,7 @@ function mergeLane(session, task, record, json) {
     return concludeMerge(session, task, record.lane, before, json, { recovered: true });
   }
   commitLane(session, task, record.lane, again);
-  // The lane held the whole root when its commands passed, and its files are the same now, so
-  // the merge produces the tree that was checked. An untracked file in the root is not part of
-  // that tree and can change the result, so then the commands run again. Ignored files are not
-  // compared.
   const untracked = changedPaths(root, { untracked: true }).some((file) => !file.startsWith('.xm/'));
-  const checked = !untracked && record.lane_verified_head && isAncestor(root, before, record.lane_verified_head)
-    && Object.entries(hashFiles(path, task.expected_files)).every(([file, hash]) => record.lane_verified_files[file] === hash);
 
   const merged = gk(root, ['merge', branch, '--no-ai', '--no-ff', '--no-commit', '--json']);
   if (!merged.ok) {
@@ -365,6 +377,10 @@ function mergeLane(session, task, record, json) {
   }
   if (!hasMergeHead(root)) fail('`git-kit merge ' + branch + '` reported ok but left no merge to commit in ' + root + '; check `git status` there');
 
+  // The commands passed in the lane on exactly the tree this merge commits. An untracked file in
+  // the root is not part of that tree and can change the result, so then they run again. Ignored
+  // files are not compared: the plan-wide commands run in the root with the last task.
+  const checked = !untracked && gitOut(root, ['write-tree']).trim() === record.lane_verified_tree;
   for (const command of checked ? [] : ownCommands(task)) {
     const result = runCommand(session, command);
     if (result.status === 0 && !result.error) continue;

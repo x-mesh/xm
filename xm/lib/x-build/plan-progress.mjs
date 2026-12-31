@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { modifyJSON, readJSON, writeMD, exitFail } from './core.mjs';
 import { cmdMerge, isLaneTask, startLane, verifyLane } from './plan-lanes.mjs';
-import { schedule } from './plan-schedule.mjs';
+import { schedule, unmet } from './plan-schedule.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -190,7 +190,10 @@ function cmdStart(args, json) {
   return loadSession(args).then((session) => {
     requireExecutable(session);
     const task = requireTask(session, args);
-    if (isLaneTask(session.plan, task, readProgress(session).tasks[task.id])) return startLane(session, task, json);
+    const records = readProgress(session).tasks;
+    const open = session.plan.execution?.lanes === true ? unmet(session.plan, records, task.id, stateForPlan) : [];
+    if (open.length) fail('task ' + task.id + ' cannot start: ' + open.join(', ') + ' of an earlier step ' + (open.length > 1 ? 'are' : 'is') + ' not verified; it needs their work or edits the same files, so verify them first');
+    if (isLaneTask(session.plan, task, records[task.id])) return startLane(session, task, json);
     const baselineHead = gitHead(session.root);
     const hashedNow = hashFiles(session.root, task.expected_files);
     modifyJSON(session.progressPath, (data) => {
