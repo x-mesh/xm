@@ -80,7 +80,7 @@ The steps are written for `faster`. The rules at the end of this section change 
 4. Design the held-out check now, and do not use it while optimizing. Choose inputs or injected faults that `--check` does not cover.
 5. Run `init`. Use the default of 3 runs. Use `--runs 1` only when one run takes many minutes: the rule then needs a 30% gain, because one run shows no spread.
 
-Commands run in the current shell environment. When a command ends, the CLI stops the background processes that it left, so start a server that `--check` needs outside the CLI. A failed baseline stops `init`: report the failure, and do not weaken the check to get past it.
+Commands run in the current shell environment. When a command ends, the CLI stops the background processes that it left (a process that starts its own session, for example with `setsid`, escapes this, so do not use one), so start a server that `--check` needs outside the CLI. A failed baseline stops `init`: report the failure, and do not weaken the check to get past it.
 
 ### 2. State the goal
 
@@ -133,7 +133,7 @@ Scripts for these modes must stop on their own deadline and print a clear marker
 
 2. Isolate first. Point the state, home, and config paths of the target at a temporary directory, and use local fake servers only. Never aim these conditions at a shared or production system. Confirm that the user's real files did not change.
 3. Write two commands: `--stress` with the extreme condition, and `--control` with the same work and the same assertion without it. The assertion prints the `--expect` text on the exact symptom. It must fail when the setup is wrong or the result is missing. Run both commands once by hand before `try`.
-4. Run `try`. `reproduced` needs the symptom in at least 3 runs and a control that never fails. The default is 10 runs. For a rare race use `--runs 100`: at a 10% failure rate, 10 runs find it 7% of the time and 100 runs find it 99.8% of the time. Check the result of each caller, not a total: a failed caller's data can take the place of a successful one's, and the count still matches. Before you leave a claim unconfirmed, vary the start times and the number of callers.
+4. Run `try`. `reproduced` needs the symptom in at least 3 runs and a control that never fails. The default is 10 runs. For a rare race use `--runs 100`: at a 10% failure rate, the chance to reach the 3 hits is 7% with 10 runs and 99.8% with 100 runs. Check the result of each caller, not a total: a failed caller's data can take the place of a successful one's, and the count still matches. Before you leave a claim unconfirmed, vary the start times and the number of callers.
 5. For each reproduced claim, state whether normal use can reach the condition. A failure that needs 10,000 callers in a tool with one user is a limit to report, not a defect to fix.
 6. Do not fix defects in this mode. Give the reproduced claims, with their commands, to solver when the user wants fixes.
 

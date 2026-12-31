@@ -174,6 +174,8 @@ describe('xm extreme', () => {
   test('refuses a repository that tracks .xm', () => {
     commit({ '.gitignore': '' });
     expect(init().stderr).toContain('add .xm/ to .gitignore');
+    commit({ '.gitignore': '.xm/extreme/run.json\n' });
+    expect(init().stderr).toContain('add .xm/ to .gitignore');
   });
 
   test('reports usage errors with exit code 2', () => {
@@ -259,6 +261,13 @@ describe('break', () => {
     expect(xme('status').json.verdicts).toEqual({ reproduced: 1, unconfirmed: 2 });
     expect(xme('measure', '--note', 'x')).toMatchObject({ code: 2 });
   }, 20_000);
+  test('claims that finish together are all recorded', async () => {
+    const { id } = xme('open', '--mode', 'break', '--target', 'app').json;
+    const args = ['try', '--id', id, '--stress', 'echo LOST; exit 1', '--control', 'sleep 0.2', '--expect', 'LOST', '--runs', '3'];
+    const codes = await Promise.all(['a', 'b', 'c', 'd'].map((claim) => new Promise((done) => spawn('node', [CLI, ...args, '--claim', claim], { cwd: repo, stdio: 'ignore' }).on('exit', done))));
+    expect(codes).toEqual([0, 0, 0, 0]);
+    expect(xme('status', '--id', id).json.history.map((entry) => entry.claim).sort()).toEqual(['a', 'b', 'c', 'd']);
+  }, 20_000);
   test('a timeout is not the symptom, and it stops every process of the command', async () => {
     xme('open', '--mode', 'break', '--target', 'app');
     const stress = 'echo LOST; (sleep 2; echo late >> .xm/late) & wait';
@@ -279,6 +288,9 @@ describe('break', () => {
     writeFileSync(join(repo, '.xm', 'stress.js'), "if (missing() === 1) throw new Error('LOST');\n");
     const claim = (stress) => xme('try', '--claim', 'c', '--stress', stress, '--control', 'true', '--expect', 'LOST', '--runs', '3').json.claim.verdict;
     expect(claim('node .xm/stress.js')).toBe('unconfirmed');
+    writeFileSync(join(repo, '.xm', 'stress'), "if (missing() === 1) throw new Error('LOST');\n");
+    expect(claim('node .xm/stress')).toBe('unconfirmed');
+    expect(claim('cd .xm && node stress')).toBe('unconfirmed');
     writeFileSync(join(repo, '.xm', 'stress.js'), "throw new Error('LOST');\n");
     expect(claim('node .xm/stress.js')).toBe('reproduced');
   }, 20_000);

@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { DEFAULT_TIMEOUT_MS, UsageError, changedSince, cleanHead, git, load, newId, parseArgs, positiveInteger, required, requireIgnoredStore, runShell, save, topLevel } from './core.mjs';
+import { DEFAULT_TIMEOUT_MS, UsageError, changedSince, cleanHead, git, load, newId, parseArgs, positiveInteger, recordClaim, required, requireIgnoredStore, runShell, save, topLevel } from './core.mjs';
 
 export const EVIDENCE_MODES = ['break', 'bugs', 'prove'];
 const DEFAULT_BREAK_RUNS = 10;
@@ -48,7 +48,8 @@ const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 function printed(expect, { output }, command, cwd, files = []) {
   const plain = (line) => line.replace(/^\s*(?:>\s*)?\d+\s*\|/, '').trim();
   const source = new Set(command.split('\n').map(plain));
-  const named = `${command}\n${output}`.match(/[^\s:()'"`=;,]+\.\w+/g) ?? [];
+  const words = (text) => text.match(/[^\s:()'"`=;,]+/g) ?? [];
+  const named = [...words(command), ...words(output).filter((word) => /[./]/.test(word))];
   for (const name of new Set([...files, ...named])) {
     const file = statSync(resolve(cwd, name), { throwIfNoEntry: false });
     if (!file?.isFile() || file.size > MAX_SOURCE_BYTES) continue;
@@ -193,9 +194,7 @@ export async function tryClaim(args) {
   const changed = changedSince(head);
   if (changed) throw new Error(`the result is not valid: ${changed}`);
   claim.commit = head;
-  run.claims.push(claim);
-  save(run);
-  return { code: SETTLED.has(claim.verdict) ? 0 : 3, result: { claim, ...summarizeEvidence(run) } };
+  return { code: SETTLED.has(claim.verdict) ? 0 : 3, result: { claim, ...summarizeEvidence(recordClaim(run.id, claim)) } };
 }
 
 export function summarizeEvidence(run) {

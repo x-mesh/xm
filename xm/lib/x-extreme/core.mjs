@@ -4,6 +4,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { modifyJSON } from '../x-build/core.mjs';
+
 const OUTPUT_TAIL_CHARS = 2000;
 const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 30 * 60_000;
@@ -137,7 +139,7 @@ export const storeDir = () => join(topLevel(), '.xm', 'extreme');
 
 /** A tracked run file would be rolled back together with a rejected attempt. */
 export function requireIgnoredStore() {
-  if (spawnSync('git', ['check-ignore', '-q', join(storeDir(), 'run.json')]).status !== 0) throw new Error('add .xm/ to .gitignore first; run records must stay outside the attempt commits');
+  if (spawnSync('git', ['check-ignore', '-q', join(storeDir(), `${newId()}.json`)]).status !== 0) throw new Error('add .xm/ to .gitignore first; run records must stay outside the attempt commits');
 }
 
 export const newId = () => new Date().toISOString().replace(/\D/g, '').slice(0, 17);
@@ -146,6 +148,12 @@ export function save(run) {
   mkdirSync(storeDir(), { recursive: true });
   writeFileSync(join(storeDir(), `${run.id}.json`), `${JSON.stringify(run, null, 2)}\n`);
 }
+
+/** Adds the claim to the stored run, because another `try` can finish while this one runs its commands. */
+export const recordClaim = (id, claim) => modifyJSON(join(storeDir(), `${id}.json`), (run) => {
+  run.claims.push(claim);
+  return run;
+});
 
 export function load(id, modes) {
   const dir = storeDir();
