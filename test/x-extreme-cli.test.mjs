@@ -1,10 +1,12 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { judge, parseGoal, summarize } from '../xm/lib/x-extreme-cli.mjs';
+import { judge, parseGoal, parseReduction, summarize } from '../xm/lib/x-extreme-cli.mjs';
+import { tokensIn } from '../xm/lib/x-extreme/count.mjs';
+import { judgeBreak, parseReport } from '../xm/lib/x-extreme/evidence.mjs';
 
 const CLI = join(import.meta.dir, '..', 'xm', 'lib', 'x-extreme-cli.mjs');
 const roots = [];
@@ -125,6 +127,41 @@ describe('xm extreme', () => {
     expect(xme('audit', '--cmd', 'true').code).toBe(0);
   }, 20_000);
 
+  test('the revert command stops when a restored file would replace an untracked or ignored one', () => {
+    mkdirSync(join(repo, 'dir.tmp'));
+    commit({ 'gone.js': 'old', 'gone.tmp': 'old', 'dir.tmp/inner.js': 'old' });
+    init('--runs', '1');
+    rmSync(join(repo, 'gone.js'));
+    rmSync(join(repo, 'gone.tmp'));
+    rmSync(join(repo, 'dir.tmp'), { recursive: true });
+    commit({ 'work.js': work(0, 'wrong'), '.gitignore': '.xm/\n*.tmp\n' });
+    const { revert_command: command } = xme('measure', '--note', 'deleted files').json;
+    const revert = () => spawnSync(command, { cwd: repo, shell: true }).status;
+    for (const name of ['gone.js', 'gone.tmp']) {
+      writeFileSync(join(repo, name), 'draft');
+      expect(revert()).not.toBe(0);
+      expect(readFileSync(join(repo, name), 'utf8')).toBe('draft');
+      rmSync(join(repo, name));
+    }
+    mkdirSync(join(repo, 'gone.js'));
+    writeFileSync(join(repo, 'gone.js', 'draft.tmp'), 'draft');
+    expect(revert()).not.toBe(0);
+    expect(readFileSync(join(repo, 'gone.js', 'draft.tmp'), 'utf8')).toBe('draft');
+    rmSync(join(repo, 'gone.js'), { recursive: true });
+    writeFileSync(join(repo, 'dir.tmp'), 'draft');
+    expect(revert()).not.toBe(0);
+    expect(readFileSync(join(repo, 'dir.tmp'), 'utf8')).toBe('draft');
+    rmSync(join(repo, 'dir.tmp'));
+    expect(revert()).toBe(0);
+    expect(readFileSync(join(repo, 'gone.tmp'), 'utf8')).toBe('old');
+  }, 20_000);
+
+  test('audit refuses the commands that the attempts were scored with', () => {
+    init('--runs', '1');
+    expect(xme('audit', '--cmd', ' node check.js ')).toMatchObject({ code: 2 });
+    expect(xme('status').json.audit).toBe('missing');
+  }, 20_000);
+
   test('refuses uncommitted work, an unchanged HEAD, and an invalid baseline', () => {
     init('--runs', '1');
     expect(xme('measure', '--note', 'same').stderr).toContain('current best commit');
@@ -137,11 +174,210 @@ describe('xm extreme', () => {
   test('refuses a repository that tracks .xm', () => {
     commit({ '.gitignore': '' });
     expect(init().stderr).toContain('add .xm/ to .gitignore');
+    commit({ '.gitignore': '.xm/extreme/run.json\n' });
+    expect(init().stderr).toContain('add .xm/ to .gitignore');
   });
 
   test('reports usage errors with exit code 2', () => {
     expect(xme('init', '--target', 'x').code).toBe(2);
     expect(xme('measure', '--nope').code).toBe(2);
     expect(xme('launch').code).toBe(2);
+  });
+});
+
+describe('smaller', () => {
+  const start = () => xme('init', '--mode', 'smaller', '--target', 'app', '--goal', '50%', '--scope', 'app.js', '--check', 'node check.js', '--protect', 'check.js');
+  const long = 'const a = 1;\nconst b = 2;\nconst c = a + b;\nmodule.exports = c;\n';
+  beforeEach(() => commit({ 'app.js': long, 'check.js': "process.exit(require('./app.js') === 3 ? 0 : 1);\n" }));
+
+  test('the count ignores names, spacing, comments, and punctuation style, but not text inside strings', () => {
+    expect(tokensIn('const total = 1; // note\n/* more */')).toBe(tokensIn('const t=1;'));
+    expect(tokensIn('if (a === b) { f([1, 2,]); }')).toBe(tokensIn('if(a===b)f([1,2])'));
+    expect(tokensIn('x = -y')).toBe(tokensIn('x=-y'));
+    expect(tokensIn('x("http://a")')).toBeGreaterThan(tokensIn('x("a")'));
+    expect(tokensIn('run a # note', '.sh')).toBe(2);
+    expect(tokensIn('echo $#', '.sh')).toBe(3);
+  });
+  test('parseReduction accepts only a percentage between 0 and 100', () => {
+    expect(parseReduction('50%')).toBe(0.5);
+    for (const bad of ['50', '0%', '100%', '2x', undefined]) expect(() => parseReduction(bad)).toThrow('--goal');
+  });
+  test('keeps fewer tokens and rejects a wrong result', () => {
+    expect(start().code).toBe(0);
+    commit({ 'app.js': 'module.exports = 3;\n' });
+    expect(xme('measure', '--note', 'constant')).toMatchObject({ code: 0, json: { goal_met: true, next: 'audit' } });
+    commit({ 'app.js': '' });
+    expect(xme('measure', '--note', 'empty').json.attempt.reason).toContain('check failed');
+  }, 20_000);
+  test('code moved out of the scope still counts', () => {
+    start();
+    commit({ 'app.js': "module.exports = require('./moved.js');\n", 'moved.js': long });
+    const measured = xme('measure', '--note', 'moved');
+    expect(measured.code).toBe(3);
+    expect(measured.json.attempt.reason).toContain('did not go down');
+  }, 20_000);
+  test('code removed outside the scope neither counts nor hides code moved there', () => {
+    commit({ 'other.js': long, 'third.js': long });
+    start();
+    commit({ 'other.js': '' });
+    expect(xme('measure', '--note', 'unrelated')).toMatchObject({ code: 3, json: { reduction: 0, goal_met: false } });
+    commit({ 'app.js': "module.exports = require('./third.js');\n", 'third.js': `${long}${long.replace(/\b([abc])\b/g, '$12')}` });
+    expect(xme('measure', '--note', 'moved behind a removal').code).toBe(3);
+  }, 20_000);
+  test('a renamed file counts only when it leaves the scope', () => {
+    commit({ 'other.js': `${long}// other` });
+    start();
+    git('mv', 'other.js', 'renamed.js');
+    commit({ 'app.js': 'module.exports = 3;\n' });
+    expect(xme('measure', '--note', 'renamed outside').code).toBe(0);
+    git('mv', 'app.js', 'left.js');
+    commit({ 'check.js': "process.exit(0);\n" });
+    const run = xme('init', '--mode', 'smaller', '--target', 'left', '--goal', '50%', '--scope', 'left.js', '--check', 'true', '--protect', 'check.js');
+    git('mv', 'left.js', 'gone.js');
+    commit({});
+    expect(xme('measure', '--note', 'renamed out')).toMatchObject({ code: 3, json: { attempt: { times: [run.json.baseline_tokens] } } });
+  }, 20_000);
+  test('a reduction equal to the goal meets it', () => {
+    for (let n = 1; n < 100; n++) {
+      const run = (left) => summarize({ mode: 'smaller', goal: parseReduction(`${n}%`), baseline: { times: [100] }, best: { commit: 'b', times: [left] }, attempts: [] });
+      expect(run(100 - n).goal_met).toBe(true);
+      expect(run(101 - n).goal_met).toBe(false);
+    }
+  });
+});
+
+describe('break', () => {
+  test('needs three hits and a clean control', () => {
+    expect(judgeBreak({ hits: 3, controlFailures: 0 }).verdict).toBe('reproduced');
+    expect(judgeBreak({ hits: 2, controlFailures: 0 }).verdict).toBe('unconfirmed');
+    expect(judgeBreak({ hits: 10, controlFailures: 1 }).verdict).toBe('unconfirmed');
+  });
+  test('records the verdict of each claim', () => {
+    xme('open', '--mode', 'break', '--target', 'app');
+    const claim = (stress, control) => xme('try', '--claim', 'c', '--stress', stress, '--control', control, '--expect', 'LOST', '--runs', '3');
+    expect(claim('echo LOST; exit 1', 'true')).toMatchObject({ code: 0, json: { claim: { verdict: 'reproduced' } } });
+    expect(claim('echo LOST; exit 1', 'exit 1')).toMatchObject({ code: 3, json: { claim: { verdict: 'unconfirmed' } } });
+    expect(claim('echo other; exit 1', 'true').json.claim.evidence).toMatchObject({ hits: 0, other_failures: 3 });
+    expect(xme('status').json.verdicts).toEqual({ reproduced: 1, unconfirmed: 2 });
+    expect(xme('measure', '--note', 'x')).toMatchObject({ code: 2 });
+  }, 20_000);
+  test('claims that finish together are all recorded', async () => {
+    const { id } = xme('open', '--mode', 'break', '--target', 'app').json;
+    const args = ['try', '--id', id, '--stress', 'echo LOST; exit 1', '--control', 'sleep 0.2', '--expect', 'LOST', '--runs', '3'];
+    const codes = await Promise.all(['a', 'b', 'c', 'd'].map((claim) => new Promise((done) => spawn('node', [CLI, ...args, '--claim', claim], { cwd: repo, stdio: 'ignore' }).on('exit', done))));
+    expect(codes).toEqual([0, 0, 0, 0]);
+    expect(xme('status', '--id', id).json.history.map((entry) => entry.claim).sort()).toEqual(['a', 'b', 'c', 'd']);
+  }, 20_000);
+  test('a timeout is not the symptom, and it stops every process of the command', async () => {
+    xme('open', '--mode', 'break', '--target', 'app');
+    const stress = 'echo LOST; (sleep 2; echo late >> .xm/late) & wait';
+    const tried = xme('try', '--claim', 'c', '--stress', stress, '--control', 'true', '--expect', 'LOST', '--runs', '3', '--timeout-ms', '300');
+    expect(tried.json.claim).toMatchObject({ verdict: 'unconfirmed', evidence: { hits: 0, other_failures: 3 } });
+    await Bun.sleep(2500);
+    expect(existsSync(join(repo, '.xm', 'late'))).toBe(false);
+  }, 20_000);
+  test('a process left behind by a finished command does not reach the next run', async () => {
+    xme('open', '--mode', 'break', '--target', 'app');
+    const control = '(sleep 1; echo late >> .xm/late) >/dev/null 2>&1 &';
+    expect(xme('try', '--claim', 'c', '--stress', 'true', '--control', control, '--expect', 'LOST', '--runs', '3').json.claim.evidence.control_failures).toBe(0);
+    await Bun.sleep(1300);
+    expect(existsSync(join(repo, '.xm', 'late'))).toBe(false);
+  }, 20_000);
+  test('text that a crash report quotes from the script is not the symptom', () => {
+    xme('open', '--mode', 'break', '--target', 'app');
+    writeFileSync(join(repo, '.xm', 'stress.js'), "if (missing() === 1) throw new Error('LOST');\n");
+    const claim = (stress) => xme('try', '--claim', 'c', '--stress', stress, '--control', 'true', '--expect', 'LOST', '--runs', '3').json.claim.verdict;
+    expect(claim('node .xm/stress.js')).toBe('unconfirmed');
+    writeFileSync(join(repo, '.xm', 'stress'), "if (missing() === 1) throw new Error('LOST');\n");
+    expect(claim('node .xm/stress')).toBe('unconfirmed');
+    expect(claim('cd .xm && node stress')).toBe('unconfirmed');
+    writeFileSync(join(repo, '.xm', 'stress.js'), "throw new Error('LOST');\n");
+    expect(claim('node .xm/stress.js')).toBe('reproduced');
+  }, 20_000);
+});
+
+describe('bugs', () => {
+  const property = (body) => `const abs = require('./abs.js');\n${body}\n`;
+  const attempt = (fix) => xme('try', '--case', fix, '--tests', 'prop.js', '--cmd', 'node prop.js', '--expect', 'PROPERTY');
+  test('accepts only a test that fails on the bug for the stated reason', () => {
+    commit({ 'abs.js': 'module.exports = (n) => n;\n' }, 'feature');
+    commit({ 'abs.js': 'module.exports = (n) => (n < 0 ? -n : n);\n' }, 'fix abs');
+    const fix = git('rev-parse', 'HEAD');
+    expect(xme('open', '--mode', 'bugs', '--target', 'abs', '--case', fix).json.open_cases).toEqual([fix]);
+    commit({ 'prop.js': property('') });
+    expect(attempt(fix).json.claim.reason).toContain('passes on the code before the fix');
+    commit({ 'prop.js': property("if (abs(-1) !== 1) throw new Error('load');") });
+    expect(attempt(fix).json.claim.reason).toContain('without the expected text');
+    commit({ 'prop.js': property("for (let n = -9; n < 9; n++) if (abs(n) < 0) { console.log('PROPERTY', n); process.exit(1); }") });
+    expect(attempt(fix)).toMatchObject({ code: 0, json: { claim: { verdict: 'caught' }, caught: 1, open_cases: [] } });
+    expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+  }, 20_000);
+  test.each(['node prop.js', 'bun prop.js'])('the assertion quoted in a crash of %s is not a caught bug', (cmd) => {
+    commit({ 'abs.js': 'module.exports = {};\n' }, 'feature');
+    commit({ 'abs.js': 'module.exports = { abs: Math.abs };\n' }, 'fix');
+    const fix = git('rev-parse', 'HEAD');
+    xme('open', '--mode', 'bugs', '--target', 'abs', '--case', fix);
+    commit({ 'prop.js': "const lib = require('./abs.js');\nif (lib.abs(-1) !== 1) throw new Error('PROPERTY');\n" });
+    const tried = xme('try', '--case', fix, '--tests', 'prop.js', '--cmd', cmd, '--expect', 'PROPERTY');
+    expect(tried.json.claim).toMatchObject({ verdict: 'missed', reason: expect.stringContaining('without the expected text') });
+  }, 20_000);
+  test.each(['SIGTERM', 'SIGINT'])('%s stops the command and removes the temporary checkout', async (signal) => {
+    commit({ 'abs.js': '1' }, 'fix');
+    const fix = git('rev-parse', 'HEAD');
+    xme('open', '--mode', 'bugs', '--target', 'abs', '--case', fix);
+    const cmd = `echo up > ${join(repo, '.xm', 'up')}; sleep 2; echo late > ${join(repo, '.xm', 'late')}`;
+    const child = spawn('node', [CLI, 'try', '--case', fix, '--tests', 'abs.js', '--cmd', cmd, '--expect', 'X'], { cwd: repo, stdio: 'ignore' });
+    const exited = new Promise((done) => child.on('exit', (code) => done(code)));
+    while (!existsSync(join(repo, '.xm', 'up'))) await Bun.sleep(20);
+    child.kill(signal);
+    expect(await exited).toBe(signal === 'SIGINT' ? 130 : 143);
+    expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+    await Bun.sleep(2300);
+    expect(existsSync(join(repo, '.xm', 'late'))).toBe(false);
+    expect(xme('status').json.claims).toBe(0);
+  }, 20_000);
+});
+
+describe('prove', () => {
+  const checker = `const f = require('./clamp.js');
+let counterexample = null;
+for (let n = -5; n < 5 && counterexample === null; n++) { console.log(JSON.stringify({ case: n })); if (f(n) < 0) counterexample = n; }
+console.log(JSON.stringify({ counterexample }));
+process.exit(counterexample === null ? 0 : 1);
+`;
+  const claim = (domain, patch = '.xm/broken.patch') => xme('try', '--claim', 'never negative', '--domain', domain, '--cmd', 'node verify.js', '--checker', 'verify.js', '--broken', patch);
+  const breakWith = (file, text) => {
+    writeFileSync(join(repo, file), text);
+    writeFileSync(join(repo, '.xm', 'broken.patch'), `${git('diff')}\n`);
+    git('checkout', '--', file);
+  };
+  beforeEach(() => {
+    commit({ 'clamp.js': 'module.exports = (n) => Math.max(0, n);\n', 'verify.js': checker });
+    xme('open', '--mode', 'prove', '--target', 'clamp');
+  });
+
+  test('proves a full domain only when the checker catches a broken version', () => {
+    breakWith('clamp.js', 'module.exports = (n) => n;\n');
+    expect(claim('10')).toMatchObject({ code: 0, json: { claim: { verdict: 'proved' } } });
+    expect(claim('11').json.claim).toMatchObject({ verdict: 'unproven', reason: 'the checker covered 10 different cases, and the domain has 11' });
+    breakWith('clamp.js', 'module.exports = (n) => Math.max(1, n);\n');
+    expect(claim('10').json.claim.reason).toContain('its pass proves nothing');
+    breakWith('verify.js', '');
+    expect(claim('10').stderr).toContain('edits the checker');
+  }, 20_000);
+  test('a repeated input does not fill the domain', () => {
+    commit({ 'verify.js': checker.replace('{ case: n }', '{ case: Math.abs(n) }') });
+    breakWith('clamp.js', 'module.exports = (n) => n;\n');
+    expect(claim('10').json.claim).toMatchObject({ verdict: 'unproven', reason: 'the checker covered 6 different cases, and the domain has 10' });
+  }, 20_000);
+  test('reports a repeatable counterexample', () => {
+    breakWith('clamp.js', 'module.exports = (n) => n;\n');
+    commit({ 'clamp.js': 'module.exports = (n) => n;\n' });
+    expect(claim('10')).toMatchObject({ code: 0, json: { claim: { verdict: 'counterexample', evidence: { counterexample: -5 } } } });
+  }, 20_000);
+  test('parseReport counts different cases and takes the last result', () => {
+    expect(parseReport('log\n{"case":1}\n{"case":1}\n{"case":[2]}\n{"case":{"a":0,"b":{"c":1,"d":2}}}\n{"case":{"b":{"d":2,"c":1},"a":0}}\n{"counterexample":null}\nnull\ndone')).toEqual({ checked: 3, counterexample: null });
+    expect(parseReport('{"case":1}')).toBeNull();
+    expect(parseReport('{"checked":1,"counterexample":null}')).toEqual({ checked: 0, counterexample: null });
   });
 });
