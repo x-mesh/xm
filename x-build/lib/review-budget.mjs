@@ -172,15 +172,22 @@ export function taskBudget(root, cwd, options, state) {
   if (options.newOperation) {
     if (!options.operationId?.trim() || !options.approvedBy?.trim() || !options.reason?.trim()) throw new Error('--new-operation requires --operation-id ID --approved-by USER --reason TEXT');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(options.operationId.trim())) throw new Error('operation id must be 1-128 safe identifier characters');
-    const transferred = aliases.find(alias => state.aliases[alias]);
-    if (transferred) throw new Error(`alias ${transferred} already belongs to another review operation; --new-operation cannot transfer aliases`);
+    // A task or PR names one piece of work, so its alias stays with its operation.
+    // A branch does not: develop outlives every release reviewed on it.
+    const taken = aliases.find(alias => state.aliases[alias] && !alias.startsWith('branch:'));
+    if (taken) throw new Error(`alias ${taken} already belongs to review operation ${state.operations[state.aliases[taken]].operation_id}; --new-operation cannot transfer aliases of a task or PR`);
+    const movedAlias = state.aliases[local] ? { alias: local, from: state.aliases[local] } : null;
     const from = state.current_operation;
     key = newOperation(state, options.operationId.trim());
-    state.operation_transitions.push({ from, to: key, approved_by: options.approvedBy, reason: options.reason, at: new Date().toISOString() });
+    state.operation_transitions.push({ from, to: key, approved_by: options.approvedBy, reason: options.reason, at: new Date().toISOString(), ...(movedAlias ? { moved_alias: movedAlias } : {}) });
   } else if (options.operationId) {
     const explicit = `operation:${options.operationId}`;
     if (!state.operations[explicit]) {
-      if (Object.keys(state.operations).length) throw new Error('unknown operation id; starting an independent operation requires --new-operation --approved-by USER --reason TEXT');
+      if (Object.keys(state.operations).length) {
+        throw Object.assign(new Error('unknown operation id; starting an independent operation requires --new-operation --approved-by USER --reason TEXT'), {
+          recovery: 'Nothing was reserved. To continue earlier work, pass its existing --operation-id. If the user asked to review work that no operation covers, run the same command once more with --new-operation --approved-by USER --reason TEXT. Do not use this to restart work whose budget is spent.',
+        });
+      }
       key = newOperation(state, options.operationId);
     } else {
       if (key && key !== explicit && (options.taskId || options.pr)) throw new Error('operation id conflicts with an existing task/PR alias');

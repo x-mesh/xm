@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1798682192498,
+  "generatedAt": 1798721756593,
   "version": 3,
   "skills": [
     {
@@ -279,11 +279,11 @@
     },
     {
       "plugin": "review",
-      "sha256": "7d645b5796989d3e389009a1fea2278782f3490b7b9130c66c92053b09fc3540",
-      "bytes": 29472,
-      "referencesSha256": "7ee1fbbd5d10e067a2379a7616cd4ab1bb67f3df9f946fd5b4fb113d1c00eae2",
+      "sha256": "fab7697c5a464447cd93d61c3ede1c80a81f8244b9bb07db4d1f340a30495301",
+      "bytes": 29799,
+      "referencesSha256": "1e51ae00092fbad18102575e01854fb4614243a6276b8d5863f0e6207032881b",
       "referenceFiles": 8,
-      "referenceBytes": 64434,
+      "referenceBytes": 64802,
       "assetsSha256": "2d68dc5ed71fc9f14c8b24a48d6c54a8a69eca03467f15ec78de7cf3c2ff5769",
       "assetFiles": 17,
       "assetBytes": 120201

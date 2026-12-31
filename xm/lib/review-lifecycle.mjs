@@ -899,6 +899,12 @@ async function prepareInLock(options, { root, cwd }) {
       if (!entry.baseline) return null;
       try { return readState(join(root, 'runs', entry.baseline, 'run.json')).target_hash || null; } catch { return null; }
     };
+    const displaced = options.newOperation ? state.operation_transitions.at(-1).moved_alias?.from : null;
+    if (displaced && state.operations[displaced].used.full >= state.operations[displaced].limits.full
+      && ownerTargetHash(state.operations[displaced]) === response.manifest.target_hash) {
+      rmSync(response.runDir, { recursive: true, force: true });
+      throw new Error(`review operation "${state.operations[displaced].operation_id}" already spent its full review on these exact bytes; --new-operation does not reset that. Continue it with a delta, or approve another full with --exception full --approved-by USER --reason TEXT`);
+    }
     const owner = Object.entries(state.tasks).find(([, entry]) =>
       entry.id !== task.id && entry.used.full >= entry.limits.full
       && ownerTargetHash(entry) === response.manifest.target_hash);

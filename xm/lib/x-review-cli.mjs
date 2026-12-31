@@ -76,7 +76,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     return 0;
   } catch (error) {
     const action = error.terminal?.action || FAILURE_ACTION;
-    const recovery = FAILURE_RECOVERY;
+    const recovery = error.recovery || FAILURE_RECOVERY;
     if (options?.json) process.stdout.write(`${JSON.stringify({ ok: false, error: error.message, ...(error.terminal ? { terminal: error.terminal } : {}), action, recovery }, null, 2)}\n`);
     process.stderr.write(`xm review: ${error.message}\n`);
     if (!options?.json) process.stderr.write(`action: ${action.decision}\ncontinuation: ${action.continuation}\n${recovery}\n`);

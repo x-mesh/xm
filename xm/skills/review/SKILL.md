@@ -345,7 +345,10 @@ The Phase 3 panel backend replaces the current-runtime fan-out with:
 - Retry an unusable logical report once with a fresh worker and attempt ID. A second failure means `Review incomplete`.
 - Reuse one stable `--operation-id` for the logical full → fix → delta sequence. `--task-id` is only
   an alias onto that operation; changing it never creates another budget. Start independent work only
-  with `--operation-id ID --new-operation --approved-by USER --reason TEXT`.
+  with `--operation-id ID --new-operation --approved-by USER --reason TEXT`. An ID that is not yet in
+  `budget.json` always needs these flags. When the user explicitly asks to review a target that no
+  operation covers, such as the next release on `develop`, that request is the approval: pass the
+  flags on the first call and do not ask again. It never approves restarting work whose budget is spent.
 - Every terminal receipt carries an integrity-verified `action`. Branch on that action, not verdict prose.
   `decision: stop` always forbids automatic review and fix follow-ups, including LGTM with advisory
   findings and incomplete partial results. Continue only according to `continuation` after human input.
