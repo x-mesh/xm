@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,6 +10,9 @@ const XM = join(ROOT, 'xm', 'scripts', 'xm');
 const { orderSealRows } = await import('../x-build/lib/x-build/batch.mjs');
 
 const FAKE_GK = join(ROOT, 'test', 'worktrees', 'fake-gk.mjs');
+
+// Stops a hung test. The slowest one took 46 s in a full parallel run on a 10-core machine at load 140.
+setDefaultTimeout(120_000);
 
 function run(cwd, args, executable = CLI, extraEnv = {}) {
   const command = executable === XM ? 'bash' : 'node';
@@ -667,7 +670,7 @@ describe('xm batch scheduler', () => {
       expect(JSON.parse(preview.stdout).errors.join('\n')).toContain('outside the plan scope: package-lock.json');
       expect(existsSync(fake.log)).toBe(false);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
-  }, 15000);
+  });
 
   test('untracked files from the worktree bootstrap do not block publish, new ones still do', () => {
     const prepare = (extraUntracked) => {
@@ -706,7 +709,7 @@ describe('xm batch scheduler', () => {
       rmSync(clean, { recursive: true, force: true });
       rmSync(dirty, { recursive: true, force: true });
     }
-  }, 20000);
+  });
 
   test('publish previews without side effects, requires confirmation, and reuses a checked PR', () => {
     const cwd = setupRepo();
@@ -765,7 +768,7 @@ describe('xm batch scheduler', () => {
       expect(calls[0]).toMatchObject({ tool: 'gh' });
       expect(calls[0].argv.slice(0, 3)).toEqual(['pr', 'view', '17']);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
-  }, 15000);
+  });
 
   test('publish rejects dependent topics and dirty verified worktrees before external calls', () => {
     const cwd = setupRepo();
@@ -836,7 +839,7 @@ describe('xm batch scheduler', () => {
       expect(readFileSync(receiptPath, 'utf8')).toBe(receipt);
       expect(manifest(cwd)).toMatchObject({ status: 'published', seal: { valid: false } });
     } finally { rmSync(cwd, { recursive: true, force: true }); }
-  }, 15000);
+  });
 
   test('verify merges sealed heads, runs integration gates, and reuses the receipt', () => {
     const cwd = setupRepo();
@@ -893,7 +896,7 @@ describe('xm batch scheduler', () => {
       spawnSync('git', ['worktree', 'remove', '--force', integrationTree], { cwd });
       rmSync(cwd, { recursive: true, force: true });
     }
-  }, 15000);
+  });
 
   test.each([
     ['no-json', 'merge'], ['invalid-json', 'merge'], ['invalid-envelope', 'merge'],
@@ -971,7 +974,7 @@ describe('xm batch scheduler', () => {
       spawnSync('git', ['worktree', 'remove', '--force', integrationTree], { cwd });
       rmSync(cwd, { recursive: true, force: true });
     }
-  }, 15000);
+  });
 
   test('seal keeps PR rows in schedule order when registration order differs', () => {
     const rows = ['c', 'a', 'b'].map((id) => ({ topic: { id }, publication: { pr: { number: id } } }));
@@ -1048,7 +1051,7 @@ describe('xm batch scheduler', () => {
       spawnSync('git', ['worktree', 'remove', '--force', baseTree], { cwd });
       rmSync(cwd, { recursive: true, force: true });
     }
-  }, 15000);
+  });
   test('merges every sealed PR in order although GitHub keeps each PR on its opening base', () => {
     const cwd = setupRepo();
     const integrationTree = join(cwd, 'wt-integration');
@@ -1095,5 +1098,5 @@ describe('xm batch scheduler', () => {
       for (const tree of [integrationTree, baseTree]) spawnSync('git', ['worktree', 'remove', '--force', tree], { cwd });
       rmSync(cwd, { recursive: true, force: true });
     }
-  }, 30000);
+  });
 });
