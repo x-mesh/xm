@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { exitFail, modifyJSON } from './core.mjs';
 import {
   VERIFY_FAILED, fail, gitHead, hashFiles, loadSession, ownCommands, readProgress, recordVerification,
-  requireExecutable, requireTask, runCommand, stateForPlan, taskHash, writeTasks,
+  requireExecutable, requireTask, runCommand, settledForPlan, stateForPlan, taskHash, writeTasks,
 } from './plan-progress.mjs';
 import { runsInLane, unmet } from './plan-schedule.mjs';
 
@@ -145,8 +145,8 @@ export async function startLane(session, task, json) {
   console.log('then `' + progressCommand(session, 'merge', task) + '` merges it into the root.');
 }
 
-// Commits the lane's uncommitted work after checking that the lane changes only its own files.
-function commitLane(session, task, lane, again) {
+// Refuses a lane that changes a file outside its list, and returns its uncommitted files.
+function ownChanges(session, task, lane, again) {
   const { root } = session;
   const { path } = lane;
   const uncommitted = changedPaths(path, { untracked: true });
@@ -155,6 +155,12 @@ function commitLane(session, task, lane, again) {
   const committed = gitOut(root, ['diff', '--name-only', '-z', mergeBase, laneTip]).split('\0').filter(Boolean);
   const outside = [...new Set([...uncommitted, ...committed])].filter((file) => !task.expected_files.includes(file));
   if (outside.length) fail('the lane of ' + task.id + ' changes files outside its expected_files: ' + outside.join(', ') + '; restore them in ' + path + ' (a committed change needs a commit that reverts it), then run `' + again + '`');
+  return uncommitted;
+}
+
+function commitLane(session, task, lane, again) {
+  const { path } = lane;
+  const uncommitted = ownChanges(session, task, lane, again);
   if (!uncommitted.length) return;
   const made = gk(path, ['commit', '-m', laneCommitMessage(task), '--', ...uncommitted]);
   if (!made.ok) fail('`git-kit commit` in lane ' + path + ' failed: ' + made.message);
@@ -166,8 +172,10 @@ function commitLane(session, task, lane, again) {
 function updateLane(session, task, lane, json) {
   const records = readProgress(session).tasks;
   const again = progressCommand(session, 'verify', task);
-  const open = session.plan.tasks.filter((other) => task.contract_deps?.includes(other.id) && stateForPlan(records, other) !== 'verified').map((other) => other.id);
+  const open = session.plan.tasks.filter((other) => task.contract_deps?.includes(other.id) && !settledForPlan(records, other)).map((other) => other.id);
   if (open.length) fail('task ' + task.id + ' was written against the contract of ' + open.join(', ') + ', not verified yet; merge ' + open.join(', ') + ' first, then run `' + again + '`');
+  // Checked before the commands: they must not pass because of a file that the merge leaves out.
+  ownChanges(session, task, lane, again);
   const head = gitHead(session.root);
   if (isAncestor(lane.path, head, 'HEAD')) return;
   commitLane(session, task, lane, again);
@@ -278,7 +286,7 @@ export async function cmdMerge(args, json) {
   if (!isLaneTask(session.plan, task, record)) fail('task ' + task.id + ' was started in the repository root before the plan turned lanes on; verify it there with `' + progressCommand(session, 'verify', task) + '`');
   if (!record || record.task_hash !== taskHash(task)) fail('task ' + task.id + ' has no record for the plan as it is now; run `' + progressCommand(session, 'start', task) + '` first');
   if (record.state !== 'lane_verified') fail('task ' + task.id + ' is ' + record.state + ', not lane_verified; run `' + progressCommand(session, 'verify', task) + '` first');
-  const open = session.plan.tasks.filter((dep) => task.depends_on.includes(dep.id) && stateForPlan(records, dep) !== 'verified').map((dep) => dep.id);
+  const open = session.plan.tasks.filter((dep) => task.depends_on.includes(dep.id) && !settledForPlan(records, dep)).map((dep) => dep.id);
   if (open.length) fail('task ' + task.id + ' depends on ' + open.join(', ') + ', not verified yet; merge and verify ' + open.join(', ') + ' first');
   const release = takeMergeLock(session);
   try {

@@ -182,7 +182,7 @@ export function stateForPlan(records, task) {
 
 // A deferred task is not checked off, but its work is recorded: it waits for the plan-wide
 // commands, so it no longer counts as open and a consumer can go on.
-function settledForPlan(records, task) {
+export function settledForPlan(records, task) {
   return ['verified', 'deferred'].includes(stateForPlan(records, task));
 }
 

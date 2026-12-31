@@ -6,8 +6,8 @@ function byState(plan, records, stateForPlan) {
   return (id) => stateForPlan(records, taskById.get(id));
 }
 
-// For a lanes plan: the tasks that must be verified before each task starts. These are its
-// output dependencies, what its contract producers themselves wait for, and every earlier task
+// For a lanes plan: the tasks that must be done before each task starts. These are its output
+// dependencies, what its contract producers themselves wait for, and every earlier task
 // that it conflicts with. Two tasks conflict when they list the same file, or when one of them
 // has no verify_commands: that task is checked by the plan-wide commands in the root, so nothing
 // can run beside it. `steps` only orders conflicts. A contract dependency lets the two overlap,
@@ -39,10 +39,11 @@ export function runsInLane(plan, taskId) {
   return plan.tasks.some((other) => other.id !== taskId && !own.has(other.id) && !ancestors(other.id).has(taskId));
 }
 
-// Tasks that must be verified before the task can start, and are not.
+// Tasks that must be done before the task can start, and are not. A deferred task is done: its
+// work is in the root and waits only for the plan-wide commands, which can need a later task.
 export function unmet(plan, records, taskId, stateForPlan) {
   const state = byState(plan, records, stateForPlan);
-  return [...predecessors(plan).get(taskId)].filter((id) => state(id) !== 'verified');
+  return [...predecessors(plan).get(taskId)].filter((id) => !['verified', 'deferred'].includes(state(id)));
 }
 
 export function schedule(plan, records, stateForPlan) {

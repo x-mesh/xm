@@ -646,6 +646,48 @@ describe('xm build progress next', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  test('verify refuses a lane with a file outside its list, so merge never skips a check of another tree', () => {
+    const plan = dispatchPlan();
+    plan.tasks.find((task) => task.id === 'A').verify_commands = ['test -f src/helper.txt'];
+    const ctx = setupDispatch(plan);
+    try {
+      const a = startLane(ctx, 'A');
+      writeFileSync(join(a, 'src', 'a.txt'), 'a\n');
+      writeFileSync(join(a, 'src', 'helper.txt'), 'h\n');
+      const stray = progress(ctx, 'verify', 'A');
+      expect(stray.code).toBe(1);
+      expect(stray.stderr).toContain('outside its expected_files: src/helper.txt');
+      rmSync(join(a, 'src', 'helper.txt'));
+      expect(progress(ctx, 'verify', 'A').code).toBe(2);
+      expect(progress(ctx, 'merge', 'A').code).toBe(1);
+      expect(statuses(ctx).A).toBe('in_progress');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a deferred task does not stop the tasks after it', () => {
+    const plan = dispatchPlan();
+    plan.tasks = plan.tasks.filter((task) => ['A', 'B', 'E'].includes(task.id));
+    plan.tasks.find((task) => task.id === 'A').verify_commands = undefined;
+    plan.tasks.find((task) => task.id === 'B').depends_on = ['A'];
+    plan.tasks.find((task) => task.id === 'E').depends_on = ['A'];
+    plan.steps = [['A'], ['B', 'E']];
+    plan.validation.commands = ['test -f src/e.txt'];
+    const ctx = setupDispatch(plan);
+    try {
+      expect(startLane(ctx, 'A')).toBeUndefined();
+      writeFileSync(join(ctx.cwd, 'src', 'a.txt'), 'a\n');
+      expect(json(progress(ctx, 'verify', 'A')).status).toBe('deferred');
+      git(ctx.cwd, 'add', 'src/a.txt');
+      git(ctx.cwd, 'commit', '-qm', 'A');
+      expect(next(ctx).start).toEqual(['B', 'E']);
+      const paths = Object.fromEntries(['B', 'E'].map((id) => [id, startLane(ctx, id)]));
+      laneMerged(ctx, 'B', paths.B, 'b\n');
+      expect(statuses(ctx).B).toBe('deferred');
+      laneMerged(ctx, 'E', paths.E, 'e\n');
+      expect(next(ctx).done).toBe(true);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
   test('without lanes a step waits for the whole step before it', () => {
     const plan = dispatchPlan();
     delete plan.execution;
