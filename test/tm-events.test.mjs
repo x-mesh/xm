@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   createTmEventsPublisher,
   detectDaemonSocket,
@@ -17,6 +18,7 @@ import {
 } from '../x-panel/lib/x-panel/tm-events.mjs';
 
 const CLI = join(import.meta.dirname, '..', 'x-panel', 'lib', 'x-panel-cli.mjs');
+const TM_EVENTS = join(import.meta.dirname, '..', 'x-panel', 'lib', 'x-panel', 'tm-events.mjs');
 const STUB = join(import.meta.dirname, 'fixtures', 'panel-stub-model.mjs');
 
 const cleanups = [];
@@ -265,6 +267,27 @@ describe('createTmEventsPublisher', () => {
     const claude = evs.filter((p) => p.model === 'claude').map((p) => p.state);
     expect(claude[0]).toBe('spawned');
     expect(claude).toContain('ok');
+  });
+
+  test('a busy event loop is not mistaken for a connect timeout', async () => {
+    const { path, lines } = fakeDaemon();
+    const script = `
+      const { createTmEventsPublisher } = await import(process.env.TM_EVENTS_MODULE);
+      const pub = createTmEventsPublisher({ run: 'r', runKind: 'review', socketPath: process.env.TM_EVENTS_SOCKET });
+      pub.publishStatus({ phase: 'starting', models: [] });
+      const until = Date.now() + 150;
+      while (Date.now() < until);
+      setTimeout(() => pub.close(), 100);
+    `;
+    const r = spawnSync('node', ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      timeout: 30000,
+      env: { ...process.env, TM_EVENTS_MODULE: pathToFileURL(TM_EVENTS).href, TM_EVENTS_SOCKET: path },
+    });
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    await drain(200);
+    expect(lines.map((l) => l.params.phase)).toEqual(['starting']);
   });
 
   test('e2e: a dead socket never breaks the run and warns once (R2)', async () => {

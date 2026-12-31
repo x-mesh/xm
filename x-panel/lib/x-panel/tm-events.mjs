@@ -184,9 +184,12 @@ export function createTmEventsPublisher({
   sock.on('close', () => fail('connection closed'));
   sock.on('data', () => { /* drain responses — publish is fire-and-forget */ });
   if (sock.unref) sock.unref();
-  const connectTimer = setTimeout(() => {
+  // On a busy machine the timer can run before the event loop has handled a
+  // connect that already succeeded. Judge after one I/O pass, or a live daemon
+  // is dropped for the whole run.
+  const connectTimer = setTimeout(() => setImmediate(() => {
     if (sock.connecting) fail(`connect timeout ${CONNECT_TIMEOUT_MS}ms`);
-  }, CONNECT_TIMEOUT_MS);
+  }), CONNECT_TIMEOUT_MS);
   if (connectTimer.unref) connectTimer.unref();
   sock.on('connect', () => clearTimeout(connectTimer));
 
