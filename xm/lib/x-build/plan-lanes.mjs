@@ -13,10 +13,11 @@ const LANE_STATES = ['in_progress', 'lane_verified', 'merge_conflict'];
 
 // A merged lane task is a root task from then on: start and verify run in the root. So is a
 // task that was started in the root before the plan turned lanes on: execution is not part of
-// the task hash, so its record stays valid and has no lane to verify in.
+// the task hash, so its record stays valid and has no lane to verify in. A lane that is not
+// merged yet stays a lane when the plan changes: the task's work is only there.
 export function isLaneTask(plan, task, record) {
-  if (!runsInLane(plan, task.id) || record?.lane?.merged_at) return false;
-  return !record || Boolean(record.lane) || record.task_hash !== taskHash(task);
+  if (record?.lane) return !record.lane.merged_at;
+  return runsInLane(plan, task.id) && (!record || record.task_hash !== taskHash(task));
 }
 
 function laneBranch(session, task) {
@@ -108,8 +109,12 @@ function rootBranch(root) {
 export async function startLane(session, task, json) {
   const records = readProgress(session).tasks;
   if (gitOut(session.root, ['ls-files', '--', '.xm']).trim()) fail('lane task ' + task.id + ' cannot start: .xm/ is tracked by git in ' + session.root + '; lanes keep progress in the untracked .xm/ of the root. Untrack it (`git rm -r --cached .xm` and add .xm/ to .gitignore) first');
-  // Only the new files of finished plan tasks count: the user's own untracked files stay out of it.
-  const finished = new Set(session.plan.tasks.filter((other) => other.id !== task.id && settledForPlan(records, other)).flatMap((other) => other.expected_files));
+  // Only new files that a finished task changed since its start count: the user's own untracked
+  // files stay out of it.
+  const finished = new Set(session.plan.tasks.filter((other) => other.id !== task.id && settledForPlan(records, other)).flatMap((other) => {
+    const now = hashFiles(session.root, other.expected_files);
+    return other.expected_files.filter((file) => now[file] !== records[other.id].baseline_files?.[file]);
+  }));
   const tracked = rootTrackedChanges(session.root);
   const dirty = [...tracked, ...changedPaths(session.root, { untracked: true }).filter((file) => finished.has(file) && !tracked.includes(file))];
   if (dirty.length) fail('lane task ' + task.id + ' cannot start: the repository root has uncommitted changes to ' + dirty.join(', ') + '; lanes branch from HEAD, so commit them first');
@@ -299,7 +304,7 @@ export async function cmdMerge(args, json) {
   const task = requireTask(session, args);
   const records = readProgress(session).tasks;
   const record = records[task.id];
-  if (!runsInLane(session.plan, task.id)) fail('task ' + task.id + ' is not a lane task: merge applies to a task that can run beside another one in a plan with execution.lanes');
+  if (!record?.lane && !runsInLane(session.plan, task.id)) fail('task ' + task.id + ' is not a lane task: merge applies to a task that can run beside another one in a plan with execution.lanes');
   if (record?.lane?.merged_at) fail('the lane of ' + task.id + ' was merged at ' + record.lane.merged_at + '; verify it in the root with `' + progressCommand(session, 'verify', task) + '`');
   if (!isLaneTask(session.plan, task, record)) fail('task ' + task.id + ' was started in the repository root before the plan turned lanes on; verify it there with `' + progressCommand(session, 'verify', task) + '`');
   if (!record || record.task_hash !== taskHash(task)) fail('task ' + task.id + ' has no record for the plan as it is now; run `' + progressCommand(session, 'start', task) + '` first');

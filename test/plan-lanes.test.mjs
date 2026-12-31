@@ -722,6 +722,36 @@ describe('xm build progress next', () => {
     expect(result.stdout.trim(), result.stderr).toBe('60 true');
   }, TIMEOUT);
 
+  test('an untracked file that a finished task did not change does not stop a lane', () => {
+    const plan = envelope();
+    plan.tasks.find((task) => task.id === 'P').expected_files.push('scratch.json');
+    const ctx = setup(plan);
+    try {
+      writeFileSync(join(ctx.cwd, 'scratch.json'), 'mine\n');
+      finishP(ctx);
+      expect(existsSync(startLane(ctx, 'A'))).toBe(true);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  for (const change of ['dependency', 'lanes off']) {
+    test('a started lane still verifies and merges when the plan no longer runs it beside another task: ' + change, () => {
+      const plan = dispatchPlan();
+      plan.tasks = plan.tasks.filter((task) => ['A', 'B'].includes(task.id));
+      plan.steps = [['A'], ['B']];
+      const ctx = setupDispatch(plan);
+      try {
+        const a = startLane(ctx, 'A');
+        if (change === 'dependency') plan.tasks.find((task) => task.id === 'B').depends_on = ['A'];
+        else plan.execution = {};
+        writeFileSync(join(ctx.cwd, '.xm', 'plan', RUN, 'envelope.json'), JSON.stringify(plan));
+        laneMerged(ctx, 'A', a, 'a\n');
+        expect(readFileSync(join(ctx.cwd, 'src', 'a.txt'), 'utf8')).toBe('a\n');
+        expect(statuses(ctx).A).toBe('verified');
+        expect(startLane(ctx, 'B')).toBeUndefined();
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
   test('a deferred task does not stop the tasks after it', () => {
     const plan = dispatchPlan();
     plan.tasks = plan.tasks.filter((task) => ['A', 'B', 'E'].includes(task.id));

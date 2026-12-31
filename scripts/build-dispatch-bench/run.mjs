@@ -107,7 +107,10 @@ async function replay(plan) {
         }
       }
       await sleep(task.minutes * MINUTE_MS);
-      for (const file of task.files) appendFileSync(join(cwd, file), task.id + '\n');
+      for (const file of task.files) {
+        mkdirSync(dirname(join(cwd, file)), { recursive: true });
+        appendFileSync(join(cwd, file), task.id + '\n');
+      }
       mark('exec-end', task.id);
     };
 
