@@ -24,7 +24,7 @@ import { execSync } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { parseEscapeLedger, aggregateEscapeRows } from './x-build/escape-ledger.mjs';
 import { attentionQueueHealth, rankAttention } from './x-build/attention-rank.mjs';
-import { withFileLock, writeJSONAtomic } from './x-build/json-file.mjs';
+import { withFileLockAsync, writeJSONAtomic } from './x-build/json-file.mjs';
 
 // ── Config ──────────────────────────────────────────────────────────
 
@@ -1308,7 +1308,7 @@ async function handleConfigPatch(xmRoot, req) {
     return jsonResponseWithETag(result, req);
   };
   try {
-    return withFileLock(filePath, update);
+    return await withFileLockAsync(filePath, update);
   } catch (e) {
     return jsonResponseWithETag({ error: 'write_failed', message: String(e?.message || e) }, req, 500);
   }

@@ -86,9 +86,6 @@ export function parseGoal(raw) {
 /** Git blob ids of the protected paths, so an attempt cannot edit the tests or the yardstick. */
 function protectedDigest(paths) {
   const listing = git(['ls-tree', '-r', 'HEAD', '--', ...paths]);
-  for (const path of paths) {
-    if (!git(['ls-tree', 'HEAD', '--', path]).trim()) throw new Error(`--protect ${path} matches no committed file`);
-  }
   return createHash('sha256').update(listing).digest('hex');
 }
 
@@ -158,6 +155,9 @@ async function init(args) {
   };
   requireIgnoredStore();
   const commit = cleanHead();
+  for (const path of run.protect) {
+    if (!git(['ls-tree', 'HEAD', '--', path]).trim()) throw new Error(`--protect ${path} matches no committed file`);
+  }
   run.protected_sha256 = protectedDigest(run.protect);
   if (smaller && !countTokens(run.scope, run.exclude)) throw new Error(`--scope ${run.scope.join(', ')} holds no counted code`);
   const scored = await scoreRun(run, commit);

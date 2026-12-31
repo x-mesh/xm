@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { judge, parseGoal, parseReduction, summarize } from '../xm/lib/x-extreme-cli.mjs';
 import { tokensIn } from '../xm/lib/x-extreme/count.mjs';
+import { newId } from '../xm/lib/x-extreme/core.mjs';
 import { judgeBreak, parseReport } from '../xm/lib/x-extreme/evidence.mjs';
 
 const CLI = join(import.meta.dir, '..', 'xm', 'lib', 'x-extreme-cli.mjs');
@@ -68,6 +69,18 @@ test('three rejected attempts in a row end the loop with an audit', () => {
 });
 
 describe('xm extreme', () => {
+  test('separate runs receive distinct ids even in one tick', () => {
+    expect(new Set(Array.from({ length: 100 }, () => newId())).size).toBe(100);
+  });
+
+  test('deleting a protected file records a rejection with a recovery command', () => {
+    expect(init('--runs', '1').code).toBe(0);
+    git('rm', 'check.js');
+    git('commit', '-qm', 'deleted check');
+    const result = xme('measure', '--note', 'deleted check');
+    expect(result.json?.attempt?.verdict).toBe('revert');
+    expect(result.json.revert_command).toBeTruthy();
+  });
   test('keeps a faster commit, then audits it', () => {
     commit({ 'work.js': work(4000) }, 'slow base');
     expect(init('--runs', '1').code).toBe(0);

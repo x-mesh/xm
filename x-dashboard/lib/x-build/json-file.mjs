@@ -4,7 +4,7 @@
  * without x-build and carry a copy of this file (scripts/sync-bundle.sh).
  */
 
-import { mkdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 
@@ -28,7 +28,7 @@ const STALE_LOCK_MS = 10_000;
  * value read before the lock can be older than the file. The lock is not
  * reentrant, and `fn` must be synchronous.
  */
-export function withFileLock(path, fn) {
+function* acquire(path) {
   const lockPath = path + '.lock';
   mkdirSync(dirname(path), { recursive: true });
 
@@ -46,14 +46,14 @@ export function withFileLock(path, fn) {
       // Reclaim a lock left behind by a crashed process.
       // Without this, one stale .lock degraded every later write forever.
       try {
-        if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS) { unlinkSync(lockPath); continue; }
-      } catch { continue; /* lock vanished between stat and now — retry immediately */ }
+        if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS && reclaimDeadOwner(lockPath)) continue;
+      } catch (error) { if (error.code !== 'ENOENT') throw error; continue; }
       // Lock genuinely held by a live writer. Sleep for real instead of spinning:
       // a busy-spin burns the very CPU the lock holder needs to finish, so under
       // load (N concurrent writers) every waiter slowed everyone down and the old
       // fixed 50×20ms budget ran out. Jittered backoff also breaks the lockstep
       // retries that made waiters collide on the same instant.
-      sleepSync(Math.max(1, Math.round(backoffMs * (0.5 + Math.random()))));
+      yield Math.max(1, Math.round(backoffMs * (0.5 + Math.random())));
       backoffMs = Math.min(backoffMs * 2, 40);
     }
   }
@@ -66,6 +66,38 @@ export function withFileLock(path, fn) {
     throw new Error(`could not acquire lock for ${path}`);
   }
 
+  return lockPath;
+}
+
+function reclaimDeadOwner(lockPath) {
+  const guard = lockPath + '.reap';
+  try { writeFileSync(guard, String(process.pid), { flag: 'wx' }); }
+  catch (error) { if (error.code === 'EEXIST') return false; throw error; }
+  try {
+    const pid = Number(readFileSync(lockPath, 'utf8'));
+    if (!Number.isSafeInteger(pid) || pid <= 0 || Date.now() - statSync(lockPath).mtimeMs <= STALE_LOCK_MS) return false;
+    try { process.kill(pid, 0); return false; }
+    catch (error) { if (error.code !== 'ESRCH') return false; }
+    unlinkSync(lockPath);
+    return true;
+  } finally { unlinkSync(guard); }
+}
+
+export function withFileLock(path, fn) {
+  const attempts = acquire(path);
+  let step = attempts.next();
+  while (!step.done) { sleepSync(step.value); step = attempts.next(); }
+  return runLocked(step.value, fn);
+}
+
+export async function withFileLockAsync(path, fn) {
+  const attempts = acquire(path);
+  let step = attempts.next();
+  while (!step.done) { await new Promise(resolve => setTimeout(resolve, step.value)); step = attempts.next(); }
+  return runLocked(step.value, fn);
+}
+
+function runLocked(lockPath, fn) {
   try {
     return fn();
   } finally {

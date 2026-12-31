@@ -3,10 +3,21 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { utimesSync } from 'node:fs';
+import { withFileLock } from '../x-build/lib/x-build/json-file.mjs';
 
 const REPO = join(import.meta.dir, '..');
 const SAVES = 25;
 const roots = [];
+test('an old lock belonging to a live process is not reclaimed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'xm-live-lock-'));
+  roots.push(dir);
+  const path = join(dir, 'config.json');
+  writeFileSync(path + '.lock', String(process.pid));
+  utimesSync(path + '.lock', 1, 1);
+  expect(() => withFileLock(path, () => {})).toThrow('could not acquire lock');
+  expect(readFileSync(path + '.lock', 'utf8')).toBe(String(process.pid));
+});
 afterAll(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
 
 // Each writer saves its own keys and prints those whose save reported success.

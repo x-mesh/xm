@@ -85,10 +85,10 @@ function splitFile(file) {
 }
 
 function discover() {
-  const listed = spawnSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' });
+  const listed = spawnSync('git', ['ls-files', '-zco', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' });
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
   // The index still lists a file that was deleted or renamed but not staged.
-  const files = listed.stdout.split('\n').filter((file) => TEST_FILE.test(file) && !file.startsWith(IGNORED) && existsSync(join(ROOT, file)));
+  const files = listed.stdout.split('\0').filter((file) => TEST_FILE.test(file) && !file.startsWith(IGNORED) && existsSync(join(ROOT, file)));
   const serial = files.filter((file) => file.startsWith(SERIAL_DIR));
   const missing = Object.keys({ ...SHARDS, ...TOGETHER, ...QUIET }).filter((file) => !files.includes(file));
   if (missing.length) process.stderr.write(`⚠ scripts/test-parallel.mjs names test files that do not exist: ${missing.join(', ')}\n`);
