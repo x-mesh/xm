@@ -11,7 +11,10 @@ import { tmpdir } from 'node:os';
 // Also override HOME so loadSharedConfig does not leak the user's ~/.xm/config.json.
 const ORIG_X_BUILD_ROOT = process.env.X_BUILD_ROOT;
 const ORIG_HOME = process.env.HOME;
-const TEST_ROOT = mkdtempSync(join(tmpdir(), 'xb-core-'));
+// The shared config is <root>/../config.json, so the root sits below a directory of its own.
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'xb-core-'));
+const TEST_ROOT = join(TEST_DIR, '.xm', 'build');
+mkdirSync(TEST_ROOT, { recursive: true });
 const TEST_HOME = mkdtempSync(join(tmpdir(), 'xb-home-'));
 process.env.X_BUILD_ROOT = TEST_ROOT;
 process.env.HOME = TEST_HOME;
@@ -30,7 +33,7 @@ afterAll(() => {
   } else {
     delete process.env.HOME;
   }
-  rmSync(TEST_ROOT, { recursive: true, force: true });
+  rmSync(TEST_DIR, { recursive: true, force: true });
   rmSync(TEST_HOME, { recursive: true, force: true });
 });
 
@@ -913,27 +916,7 @@ describe('strategy cost multipliers', () => {
 
 // ── Budget guard ────────────────────────────────────────────────
 
-const _budgetCfgPath = join(process.cwd(), '.xm', 'config.json');
-// Capture the original config once at module level, before any test runs
-const _originalCfgContent = existsSync(_budgetCfgPath) ? readFileSync(_budgetCfgPath, 'utf8') : null;
-
 describe('checkBudget', () => {
-  beforeEach(() => {
-    // Always restore to original (no-budget) config before this test
-    if (_originalCfgContent === null) {
-      try { rmSync(_budgetCfgPath); } catch { /* ok */ }
-    } else {
-      writeFileSync(_budgetCfgPath, _originalCfgContent, 'utf8');
-    }
-  });
-  afterEach(() => {
-    if (_originalCfgContent === null) {
-      try { rmSync(_budgetCfgPath); } catch { /* ok */ }
-    } else {
-      writeFileSync(_budgetCfgPath, _originalCfgContent, 'utf8');
-    }
-  });
-
   test('returns ok when no budget set', () => {
     const result = core.checkBudget(1.0);
     expect(result.ok).toBe(true);
@@ -942,8 +925,6 @@ describe('checkBudget', () => {
 });
 
 // ── checkBudget — rolling window (R3a) & spend-cache (R3b) ──────
-// ROOT_CE is baked at module load time, so we use the real resolved paths
-// and write/restore around each test.
 
 const costEngine = await import('../x-build/lib/x-build/cost-engine.mjs');
 
@@ -965,12 +946,7 @@ function ceTeardown(savedMetrics, savedCache) {
   } else {
     writeFileSync(CE_METRICS, savedMetrics, 'utf8');
   }
-  // Always restore config to the original (pre-test) state
-  if (_originalCfgContent === null) {
-    try { rmSync(CE_CONFIG); } catch { /* ok */ }
-  } else {
-    writeFileSync(CE_CONFIG, _originalCfgContent, 'utf8');
-  }
+  rmSync(CE_CONFIG, { force: true });
   // Restore or remove cache
   if (savedCache === null) {
     try { rmSync(CE_CACHE); } catch { /* ok */ }
@@ -1420,6 +1396,8 @@ describe('shared config', () => {
       // Restore original
       if (original) {
         core.writeJSON(sharedPath, original);
+      } else {
+        rmSync(sharedPath, { force: true });
       }
     }
   });
