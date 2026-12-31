@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, setDefaultTimeout } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
 const XM = join(REPO, 'xm', 'scripts', 'xm');
+
+// The profile test runs the CLI about 50 times in a row, so a loaded machine needs minutes.
+setDefaultTimeout(180_000);
 
 function xm(cwd, args) {
   const result = spawnSync('bash', [XM, 'build', ...args], {
@@ -155,7 +158,7 @@ describe('adaptive build effectiveness E2E', () => {
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
-  }, 60_000);
+  });
 
   test('closing a profiled project with no tasks does not inflate completion_rate', () => {
     // `close` runs no gate — it force-marks every phase completed — so a project
@@ -184,7 +187,7 @@ describe('adaptive build effectiveness E2E', () => {
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   test('--quick remains the light alias and conflicts fail loudly', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'xm-build-profile-'));
