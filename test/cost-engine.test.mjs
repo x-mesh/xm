@@ -21,7 +21,10 @@ import { createFakeLLM } from './fixtures/fake-llm.mjs';
 // ── One shared temp root — created and injected before dynamic imports ──────
 
 const ORIG_X_BUILD_ROOT = process.env.X_BUILD_ROOT;
-const TEST_ROOT = mkdtempSync(join(tmpdir(), 'xb-ce-'));
+// The shared config is <root>/../config.json, so the root sits below a directory of its own.
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'xb-ce-'));
+const TEST_ROOT = join(TEST_DIR, '.xm', 'build');
+mkdirSync(TEST_ROOT, { recursive: true });
 process.env.X_BUILD_ROOT = TEST_ROOT;
 
 // Dynamic imports so ROOT_CE sees TEST_ROOT
@@ -34,7 +37,7 @@ afterAll(() => {
   } else {
     delete process.env.X_BUILD_ROOT;
   }
-  rmSync(TEST_ROOT, { recursive: true, force: true });
+  rmSync(TEST_DIR, { recursive: true, force: true });
 });
 
 // ── Derived path helpers (delegated to module so we never hardcode them) ─────
