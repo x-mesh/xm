@@ -153,8 +153,10 @@ describe('smaller', () => {
   const long = 'const a = 1;\nconst b = 2;\nconst c = a + b;\nmodule.exports = c;\n';
   beforeEach(() => commit({ 'app.js': long, 'check.js': "process.exit(require('./app.js') === 3 ? 0 : 1);\n" }));
 
-  test('the count ignores names, line breaks, and comments, but not text inside strings', () => {
+  test('the count ignores names, spacing, comments, and punctuation style, but not text inside strings', () => {
     expect(tokensIn('const total = 1; // note\n/* more */')).toBe(tokensIn('const t=1;'));
+    expect(tokensIn('if (a === b) { f([1, 2,]); }')).toBe(tokensIn('if(a===b)f([1,2])'));
+    expect(tokensIn('x = -y')).toBe(tokensIn('x=-y'));
     expect(tokensIn('x("http://a")')).toBeGreaterThan(tokensIn('x("a")'));
     expect(tokensIn('run a # note', '.sh')).toBe(2);
     expect(tokensIn('echo $#', '.sh')).toBe(3);

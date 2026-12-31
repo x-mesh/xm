@@ -1,6 +1,7 @@
 /**
- * Counts code tokens for the smaller mode. Names, line breaks, and comments do
- * not change the count, so renaming, joining lines, and deleting comments gain nothing.
+ * Counts code tokens for the smaller mode: words and operators. Names, spacing,
+ * comments, separators, brackets, and quotes do not change the count, so a
+ * restyled file gains nothing.
  */
 
 import { lstatSync, readFileSync } from 'node:fs';
@@ -15,9 +16,11 @@ const STRING = String.raw`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|` + '`(?:\\\\[
 const HASH = new RegExp(`(${STRING})|(?<![^\\s;])#.*`, 'g');
 const SLASH = new RegExp(`(${STRING})|\\/\\/.*|\\/\\*[\\s\\S]*?\\*\\/`, 'g');
 
+const TOKEN = /[\p{L}\p{N}_]+|===|!==|\*\*|=>|->|::|\.\.\.|\?\?=?|\?\.|&&=?|\|\|=?|\+\+|--|<<|>>|[-+*/%&|^=!<>]=|[^\s\p{L}\p{N}_;,(){}[\]"'`]/gu;
+
 export function tokensIn(text, extension = '.js') {
   const code = text.replace(HASH_COMMENTS.has(extension) ? HASH : SLASH, (match, string) => string ?? ' ');
-  return code.match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu)?.length ?? 0;
+  return code.match(TOKEN)?.length ?? 0;
 }
 
 /** Counts the tracked code files under `paths`, except those under `exclude`. */
