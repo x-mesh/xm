@@ -12,7 +12,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -65,10 +65,12 @@ function progress(cwd, sub, id) {
 
 async function replay(plan) {
   const aux = realpathSync(mkdtempSync(join(tmpdir(), 'xb-dispatch-')));
-  const repo = join(aux, 'repo');
+  // git-kit names the lane directories after the repository, so each replay needs its own name.
+  const repo = join(aux, 'xb-dispatch-' + plan.name + '-' + process.pid);
   const log = join(aux, 'log.jsonl');
   const byId = new Map(plan.tasks.map((task) => [task.id, task]));
   const events = [];
+  let laneRoot = null;
   const mark = (event, id) => events.push({ event, id, at: Date.now() });
   try {
     mkdirSync(join(repo, '.xm', 'plan', RUN), { recursive: true });
@@ -130,6 +132,7 @@ async function replay(plan) {
     const dispatch = () => inRoot(async () => {
       for (const id of (await progress(repo, 'next')).start) {
         const lane = (await progress(repo, 'start', id)).lane_path;
+        if (lane) laneRoot = lane.slice(0, lane.indexOf(basename(repo)) + basename(repo).length);
         const task = byId.get(id);
         track(execute(task, lane || repo).then(() => { returned.set(id, lane); }));
       }
@@ -157,10 +160,7 @@ async function replay(plan) {
       lane_branches: sh(repo, 'git', ['branch', '--list', 'xm-lane/*']).trim(),
     };
   } finally {
-    for (const line of spawnSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8' }).stdout?.split('\n') || []) {
-      const path = line.startsWith('worktree ') ? line.slice('worktree '.length) : null;
-      if (path && path !== repo) rmSync(path, { recursive: true, force: true });
-    }
+    if (laneRoot) rmSync(laneRoot, { recursive: true, force: true });
     rmSync(aux, { recursive: true, force: true });
   }
 }
