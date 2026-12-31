@@ -48,10 +48,13 @@ export function countTokens(paths, exclude = []) {
 
 /**
  * Counts the tokens that files outside `paths` gained since `commit`. Each file
- * counts on its own, so an unrelated removal cannot hide code moved out of the scope.
+ * counts on its own, so an unrelated removal cannot hide code moved out of the scope. A file renamed outside the scope gains nothing.
  */
 export function tokensGainedOutside(commit, paths, exclude) {
   const changed = (specs) => git(['diff', '--name-only', '--no-renames', '-z', commit, 'HEAD', '--', ...specs]).split('\0').filter(Boolean);
   const ignored = new Set([...changed(paths), ...(exclude.length ? changed(exclude) : [])]);
-  return changed([':/']).filter((name) => !ignored.has(name)).reduce((total, name) => total + Math.max(0, tokensNow(name) - tokensAt(commit, name)), 0);
+  const moved = new Set();
+  const status = git(['diff', '--name-status', '-M100%', '--diff-filter=R', '-z', commit, 'HEAD', '--', ':/']).split('\0');
+  for (let i = 0; i + 2 < status.length; i += 3) if (!ignored.has(status[i + 1])) moved.add(status[i + 2]);
+  return changed([':/']).filter((name) => !ignored.has(name) && !moved.has(name)).reduce((total, name) => total + Math.max(0, tokensNow(name) - tokensAt(commit, name)), 0);
 }

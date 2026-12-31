@@ -80,7 +80,7 @@ The steps are written for `faster`. The rules at the end of this section change 
 4. Design the held-out check now, and do not use it while optimizing. Choose inputs or injected faults that `--check` does not cover.
 5. Run `init`. Use the default of 3 runs. Use `--runs 1` only when one run takes many minutes: the rule then needs a 30% gain, because one run shows no spread.
 
-Commands run in the current shell environment. A failed baseline stops `init`: report the failure, and do not weaken the check to get past it.
+Commands run in the current shell environment. When a command ends, the CLI stops the background processes that it left, so start a server that `--check` needs outside the CLI. A failed baseline stops `init`: report the failure, and do not weaken the check to get past it.
 
 ### 2. State the goal
 
@@ -117,7 +117,7 @@ Run the held-out check with `audit` on the best commit. The CLI refuses the `--c
 
 Work through claims, one `try` for each. Every verdict needs a run that comes out the other way, because a broken harness also looks like a failing command. Report a claim without evidence as unconfirmed, never as a defect. Finding nothing is a valid result.
 
-Scripts for these modes must stop on their own deadline and print a clear marker, because `--timeout-ms` only guards against a hang: a run that it stops never counts as the symptom. The CLI ignores the marker when a crash report only quotes it from the source. A `try` refuses an uncommitted tree, so put throwaway scripts in the ignored `.xm/extreme/` directory or in a scratch directory.
+Scripts for these modes must stop on their own deadline and print a clear marker, because `--timeout-ms` only guards against a hang: a run that it stops never counts as the symptom. The CLI ignores an output line that equals a line of the source, because a crash report quotes the source. Print the marker on one line with the failing value, not alone inside a multi-line string. A command that prints the marker and then dies from a signal does count, because a crash can be the symptom. A `try` refuses an uncommitted tree, so put throwaway scripts in the ignored `.xm/extreme/` directory or in a scratch directory.
 
 ### break
 
@@ -150,7 +150,7 @@ Scripts for these modes must stop on their own deadline and print a clear marker
 
 1. Write the invariant as one sentence that names the inputs and what must hold.
 2. Choose a finite domain that covers the structure of the problem, such as every graph with 4 nodes or every sequence of 6 operations. Calculate its size by hand and pass it as `--domain`. Do not copy the number that the CLI reports.
-3. Write a checker that calls the real implementation on every case, not a copy or a model of it. Compare with the rule itself or with a naive version. Print one line `{"case": <the input itself>}` for each case that you run, never an index or a counter in its place. The CLI counts the different inputs. The last line is `{"counterexample": null}`, or the first failing case as the counterexample. Commit it.
+3. Write a checker that calls the real implementation on every case, not a copy or a model of it. Compare with the rule itself or with a naive version. Print one line `{"case": <the input itself>}` for each case that you run, never an index or a counter in its place. The CLI counts the different inputs, but it cannot know whether they are the inputs of your domain. Read the loop for that. The last line is `{"counterexample": null}`, or the first failing case as the counterexample. Commit it.
 4. Write at least one patch that breaks the implementation in a way that the invariant forbids. Pass each one with `--broken`. A checker that still passes proves nothing.
 5. Run `try`. `proved` covers only the stated domain, and `counterexample` must repeat. Random samples are never a proof: a run that covers less than the domain is `unproven`.
 6. State the domain next to every "proved", and what is outside it.

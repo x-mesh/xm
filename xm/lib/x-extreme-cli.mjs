@@ -169,6 +169,9 @@ async function init(args) {
   return { code: 0, result: summarize(run) };
 }
 
+/** For each path to restore: stops when it, or a file in the place of one of its directories, is not tracked. */
+const FIND_UNTRACKED = 'for f; do p=$f; while [ "$p" != . ]; do if [ "$p" = "$f" ] || [ ! -d "$p" ]; then if [ -n "$(git --literal-pathspecs ls-files --others -- "$p")" ]; then echo "move this first: $p" >&2; exit 1; fi; fi; p=$(dirname -- "$p"); done; done';
+
 /**
  * Restoring the tree also undoes a merge commit, which `git revert` refuses
  * without a mainline. The command stops when it would overwrite uncommitted
@@ -179,7 +182,7 @@ function revertCommand(best) {
   const stop = (text) => `{ echo '${text}' >&2; false; }`;
   return [
     `{ git diff --quiet HEAD || ${stop('uncommitted changes: commit or discard them first')}; }`,
-    `{ git diff --name-only --no-renames --diff-filter=D -z ${best} HEAD | (cd "$(git rev-parse --show-toplevel)" && xargs -0 sh -c 'for f; do if [ -f "$f" ] || [ -L "$f" ]; then echo "move this file first: $f" >&2; exit 1; fi; done' sh); }`,
+    `{ git diff --name-only --no-renames --diff-filter=D -z ${best} HEAD | (cd "$(git rev-parse --show-toplevel)" && xargs -0 sh -c '${FIND_UNTRACKED}' sh); }`,
     `git read-tree -m -u HEAD ${best}`,
     `git commit --allow-empty -m 'revert: restore ${best.slice(0, 8)}'`,
   ].join(' && ');

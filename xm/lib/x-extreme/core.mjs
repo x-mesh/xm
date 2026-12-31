@@ -70,8 +70,8 @@ export function cleanHead() {
 }
 
 /**
- * Runs the command in its own process group, because a timeout that kills only
- * the shell leaves its children running into the next measurement.
+ * Runs the command in its own process group, and stops what is
+ * left of the group at the end, so no child runs into the next measurement.
  */
 export async function runShell(command, timeout, cwd) {
   const started = process.hrtime.bigint();
@@ -79,13 +79,17 @@ export async function runShell(command, timeout, cwd) {
   const chunks = { stdout: [], stderr: [] };
   let bytes = 0;
   let stopped = null;
-  const stop = (reason) => {
-    stopped ??= reason;
+  const killGroup = () => {
     try {
       process.kill(-child.pid, 'SIGKILL');
     } catch (error) {
-      if (error.code !== 'ESRCH') throw error;
+      // macOS answers EPERM when only exited processes are left in the group.
+      if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error;
     }
+  };
+  const stop = (reason) => {
+    stopped ??= reason;
+    killGroup();
     child.stdout.destroy();
     child.stderr.destroy();
   };
@@ -111,6 +115,7 @@ export async function runShell(command, timeout, cwd) {
     stopRunning = null;
   }
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  killGroup();
   if (interruption) throw new Interrupted(interruption);
   const output = Buffer.concat([...chunks.stdout, ...chunks.stderr]).toString('utf8');
   if (status === 0 && !stopped) return { ok: true, ms, output };

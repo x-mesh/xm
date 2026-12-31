@@ -109,6 +109,8 @@ async function tryBug(run, flags, { head, timeout }) {
   return result('caught', 'the test fails before the fix, and passes on the fix and on the current code', before.error);
 }
 
+const sortKeys = (_, value) => (value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value);
+
 /**
  * Reads the checker's JSON lines: {"case": INPUT} for each input it ran, and a
  * last {"counterexample": ...}. The CLI counts the different inputs itself,
@@ -122,7 +124,7 @@ export function parseReport(output) {
     try {
       entry = JSON.parse(line);
     } catch { continue; /* an ordinary log line */ }
-    if (entry?.case !== undefined) cases.add(JSON.stringify(entry.case));
+    if (entry?.case !== undefined) cases.add(JSON.stringify(entry.case, sortKeys));
     else if (entry?.counterexample !== undefined) counterexample = entry.counterexample;
   }
   return counterexample === undefined ? null : { checked: cases.size, counterexample };
