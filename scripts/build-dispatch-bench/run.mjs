@@ -17,7 +17,7 @@ import { parseArgs } from 'node:util';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
 const CLI = join(ROOT, 'x-build', 'lib', 'x-build-cli.mjs');
-const RESULT = join(ROOT, '.xm', 'extreme', 'build-dispatch-result.json');
+const RESULT = join(ROOT, '.xm', 'bench', 'build-dispatch.json');
 const VERIFY_SHARE = 0.1;
 const RUN = 'bench';
 
