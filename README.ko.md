@@ -521,7 +521,7 @@ xm build progress show --plan <run-id>
 
 plan이 `execution.lanes: true`를 설정하면 task를 병렬로 실행합니다. `xm build progress next --plan <run-id>`는 지금 시작할 수 있는 task를 알려 줍니다. 의존하는 task가 모두 검증되었거나 보류 상태이고, 같은 파일을 쓰는 앞선 task가 모두 끝났으면 시작할 수 있습니다. 앞 step의 나머지 task는 기다리지 않습니다. `contract_deps`에 적은 의존 task와는 동시에 시작할 수 있습니다.
 
-다른 task와 동시에 실행될 수 있는 task는 별도의 git worktree(lane)에서 실행하고, 항상 혼자 실행되는 task는 루트에서 실행합니다. lane은 `HEAD`에서 갈라지므로 루트에서 한 작업은 새 파일까지 포함해 lane을 시작하기 전에 커밋하세요. `start`는 이 작업이 커밋되지 않았으면 lane을 시작하지 않고, 앞선 task가 끝나지 않은 task도 시작하지 않습니다. `start`가 lane 경로를 알려 주고, `verify`는 lane 안에서 그 task의 `verify_commands`를 실행합니다. `verify`는 task의 `expected_files` 밖의 파일을 바꾼 lane을 거부하고, 현재 루트를 lane에 병합합니다. `contract_deps`가 있는 task는 의존 task가 검증되거나 보류되기 전에는 거부합니다.
+다른 task와 동시에 실행될 수 있는 task는 별도의 git worktree(lane)에서 실행하고, 항상 혼자 실행되는 task는 루트에서 실행합니다. lane은 `HEAD`에서 갈라지므로 루트에서 한 작업은 새 파일까지 포함해 lane을 시작하기 전에 커밋하세요. `start`는 이 작업이 커밋되지 않았으면 lane을 시작하지 않고, 아직 다른 task를 기다려야 해서 `next`에 나오지 않는 task도 시작하지 않습니다. `start`가 lane 경로를 알려 주고, `verify`는 lane 안에서 그 task의 `verify_commands`를 실행합니다. `verify`는 task의 `expected_files` 밖의 파일을 바꾼 lane을 거부하고, 현재 루트를 lane에 병합합니다. `contract_deps`가 있는 task는 의존 task가 검증되거나 보류되기 전에는 거부합니다.
 
 `xm build progress merge --plan <run-id> --task <id>`를 task 하나씩 실행한 뒤 `next`를 다시 실행합니다. `merge`는 task의 `expected_files` 밖의 파일을 바꾼 lane을 거부합니다. lane을 커밋하고 현재 브랜치에 병합한 뒤 그 task의 `verify_commands`를 다시 실행합니다. 병합한 git 트리가 `verify`에서 검사한 트리와 파일 모드와 심볼릭 링크까지 같으면 다시 실행하지 않습니다. 루트에 추적되지 않은 파일이 있으면 다시 실행합니다. 무시된 파일은 비교하지 않습니다. 병합이 충돌하거나 명령이 실패하면 `merge`는 병합을 취소하고 종료 코드 2로 끝나며, 다른 lane은 계속 병합할 수 있습니다.
 
