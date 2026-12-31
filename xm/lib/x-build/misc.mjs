@@ -274,11 +274,7 @@ export function cmdMode(args) {
 
   // Always write to global config (~/.xm/config.json)
   const globalPath = join(homedir(), '.xm', 'config.json');
-  const globalDir = join(homedir(), '.xm');
-  if (!existsSync(globalDir)) mkdirSync(globalDir, { recursive: true });
-  const globalConfig = readJSON(globalPath) || {};
-  globalConfig.mode = modeValue;
-  writeJSON(globalPath, globalConfig);
+  modifyJSON(globalPath, (config) => ({ ...config, mode: modeValue }));
 
   const scope = '';
   if (modeValue === 'normal') {

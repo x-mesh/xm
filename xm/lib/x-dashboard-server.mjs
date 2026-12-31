@@ -24,6 +24,7 @@ import { execSync } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { parseEscapeLedger, aggregateEscapeRows } from './x-build/escape-ledger.mjs';
 import { attentionQueueHealth, rankAttention } from './x-build/attention-rank.mjs';
+import { withFileLock, writeJSONAtomic } from './x-build/json-file.mjs';
 
 // ── Config ──────────────────────────────────────────────────────────
 
@@ -1214,96 +1215,103 @@ async function handleConfigPatch(xmRoot, req) {
     }
   }
 
-  let current = {};
-  const existedBefore = existsSync(filePath);
-  if (existedBefore) {
-    try { current = JSON.parse(readFileSync(filePath, 'utf8')); }
-    catch { return jsonResponseWithETag({ error: 'parse_error', file: filePath }, req, 500); }
-  }
-
-  // ── If-Match (R6): optimistic concurrency, checked against the same ETag a
-  // GET of this tier would report right now. No header = historical
-  // unconditional-write behavior (back-compat). ────────────────────────────
-  const ifMatch = req.headers.get('if-match');
-  if (ifMatch) {
-    const currentView = existedBefore
-      ? { ...current, _tier: tier, _path: filePath }
-      : { _tier: tier, _path: filePath, _empty: true };
-    const currentEtag = computeETag(currentView);
-    if (ifMatch !== currentEtag) {
-      return jsonResponseWithETag({ error: 'conflict', current: currentView, current_etag: currentEtag }, req, 409);
-    }
-  }
-
-  // ── validation (R9): severity==='error' findings block with 422. Applies to
-  // every _set dotted-key, plus top-level body keys that ARE registered in the
-  // schema (an unregistered top-level key keeps the historical warn-and-save
-  // escape hatch — C4, "other keys" path). This is a deliberate divergence
-  // from the CLI's `config set`, which only warns and always saves; the
-  // dashboard is a stricter, structured surface. ──────────────────────────
   const cs = await getConfigSchema();
-  const violations = [];
-  if (sharedLib) {
-    for (const key of setKeys) {
-      for (const f of sharedLib.validateSet(key, setEntries[key])) {
-        if (f.severity === 'error') violations.push({ key, ...f });
+
+  // From the read to the write under one lock, without an await: the CLI and other
+  // PATCH requests write the same file, and the If-Match check must still hold at the write.
+  const update = () => {
+    let current = {};
+    const existedBefore = existsSync(filePath);
+    if (existedBefore) {
+      try { current = JSON.parse(readFileSync(filePath, 'utf8')); }
+      catch { return jsonResponseWithETag({ error: 'parse_error', file: filePath }, req, 500); }
+    }
+
+    // ── If-Match (R6): optimistic concurrency, checked against the same ETag a
+    // GET of this tier would report right now. No header = historical
+    // unconditional-write behavior (back-compat). ────────────────────────────
+    const ifMatch = req.headers.get('if-match');
+    if (ifMatch) {
+      const currentView = existedBefore
+        ? { ...current, _tier: tier, _path: filePath }
+        : { _tier: tier, _path: filePath, _empty: true };
+      const currentEtag = computeETag(currentView);
+      if (ifMatch !== currentEtag) {
+        return jsonResponseWithETag({ error: 'conflict', current: currentView, current_etag: currentEtag }, req, 409);
       }
     }
-    if (cs) {
-      for (const key of Object.keys(body)) {
-        if (!cs.getSchemaEntry(key)) continue; // unregistered — warn/allow, not gated here
-        for (const f of sharedLib.validateSet(key, body[key])) {
+
+    // ── validation (R9): severity==='error' findings block with 422. Applies to
+    // every _set dotted-key, plus top-level body keys that ARE registered in the
+    // schema (an unregistered top-level key keeps the historical warn-and-save
+    // escape hatch — C4, "other keys" path). This is a deliberate divergence
+    // from the CLI's `config set`, which only warns and always saves; the
+    // dashboard is a stricter, structured surface. ──────────────────────────
+    const violations = [];
+    if (sharedLib) {
+      for (const key of setKeys) {
+        for (const f of sharedLib.validateSet(key, setEntries[key])) {
           if (f.severity === 'error') violations.push({ key, ...f });
         }
       }
-    }
-  }
-  if (violations.length) {
-    return jsonResponseWithETag({ error: 'validation_failed', violations }, req, 422);
-  }
-
-  for (const p of deletePaths) deleteConfigPath(current, p);
-
-  // ── apply _set + shadow warnings (R8) ─────────────────────────────────────
-  const shadowedBy = [];
-  if (setKeys.length) {
-    let worktreeLayers = null;
-    try {
-      for (const key of setKeys) {
-        sharedLib.setNestedKey(current, key, setEntries[key]);
-        if (!key.startsWith('worktree.')) continue;
-        const subPath = key.slice('worktree.'.length);
-        if (!subPath) continue;
-        if (!worktreeLayers) {
-          worktreeLayers = {
-            'build-local': readWorktreeSubForTier(xmRoot, 'build-local'),
-            shared: readWorktreeSubForTier(xmRoot, 'shared'),
-            global: readWorktreeSubForTier(xmRoot, 'global'),
-          };
+      if (cs) {
+        for (const key of Object.keys(body)) {
+          if (!cs.getSchemaEntry(key)) continue; // unregistered — warn/allow, not gated here
+          for (const f of sharedLib.validateSet(key, body[key])) {
+            if (f.severity === 'error') violations.push({ key, ...f });
+          }
         }
-        const tiers = sharedLib.shadowingTiers(subPath, toShadowTier(tier), worktreeLayers);
-        if (tiers.length) shadowedBy.push({ key, tiers });
       }
-    } catch (e) {
-      // Defense in depth: isValidSetKeyPath above should already have caught
-      // every forbidden/empty segment, so this only fires on an unexpected
-      // setNestedKey error — never a silent 500 (L6).
-      return jsonResponseWithETag({ error: 'invalid_set_key', message: String(e?.message || e) }, req, 400);
     }
-  }
+    if (violations.length) {
+      return jsonResponseWithETag({ error: 'validation_failed', violations }, req, 422);
+    }
 
-  const next = { ...current, ...body };
+    for (const p of deletePaths) deleteConfigPath(current, p);
+
+    // ── apply _set + shadow warnings (R8) ─────────────────────────────────────
+    const shadowedBy = [];
+    if (setKeys.length) {
+      let worktreeLayers = null;
+      try {
+        for (const key of setKeys) {
+          sharedLib.setNestedKey(current, key, setEntries[key]);
+          if (!key.startsWith('worktree.')) continue;
+          const subPath = key.slice('worktree.'.length);
+          if (!subPath) continue;
+          if (!worktreeLayers) {
+            worktreeLayers = {
+              'build-local': readWorktreeSubForTier(xmRoot, 'build-local'),
+              shared: readWorktreeSubForTier(xmRoot, 'shared'),
+              global: readWorktreeSubForTier(xmRoot, 'global'),
+            };
+          }
+          const tiers = sharedLib.shadowingTiers(subPath, toShadowTier(tier), worktreeLayers);
+          if (tiers.length) shadowedBy.push({ key, tiers });
+        }
+      } catch (e) {
+        // Defense in depth: isValidSetKeyPath above should already have caught
+        // every forbidden/empty segment, so this only fires on an unexpected
+        // setNestedKey error — never a silent 500 (L6).
+        return jsonResponseWithETag({ error: 'invalid_set_key', message: String(e?.message || e) }, req, 400);
+      }
+    }
+
+    const next = { ...current, ...body };
+    try {
+      writeJSONAtomic(filePath, next);
+    } catch (e) {
+      return jsonResponseWithETag({ error: 'write_failed', message: String(e?.message || e) }, req, 500);
+    }
+    const result = { ok: true, tier, path: filePath, config: next };
+    if (shadowedBy.length) result.shadowed_by = shadowedBy;
+    return jsonResponseWithETag(result, req);
+  };
   try {
-    mkdirSync(dirname(filePath), { recursive: true });
-    const tmp = filePath + '.tmp';
-    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
-    renameSync(tmp, filePath);
+    return withFileLock(filePath, update);
   } catch (e) {
     return jsonResponseWithETag({ error: 'write_failed', message: String(e?.message || e) }, req, 500);
   }
-  const result = { ok: true, tier, path: filePath, config: next };
-  if (shadowedBy.length) result.shadowed_by = shadowedBy;
-  return jsonResponseWithETag(result, req);
 }
 
 function extractGoal(projectDir) {

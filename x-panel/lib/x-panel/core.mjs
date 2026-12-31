@@ -11,6 +11,8 @@ import { homedir } from 'node:os';
 import { execSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
+import { withFileLock, writeJSONAtomic } from '../x-build/json-file.mjs';
+
 export { readFileSync, writeFileSync, existsSync, join, dirname };
 
 // Resolve the .xm/ state dir — subdirectory/worktree-aware. Mirrors x-build's
@@ -112,12 +114,10 @@ export function loadPanelConfig() {
 export function savePanelConfig(patch, { global = false } = {}) {
   const dir = global ? globalXmDir() : XM_ROOT;
   const path = join(dir, 'config.json');
-  const cur = loadConfigFile(path) || {};
-  cur.panel = { ...(cur.panel || {}), ...patch };
-  mkdirSync(dir, { recursive: true });
-  const content = JSON.stringify(cur, null, 2) + '\n';
-  const tmp = path + '.tmp';
-  writeFileSync(tmp, content, 'utf8');
-  renameSync(tmp, path);
+  withFileLock(path, () => {
+    const cur = loadConfigFile(path) || {};
+    cur.panel = { ...(cur.panel || {}), ...patch };
+    writeJSONAtomic(path, cur);
+  });
   return path;
 }
