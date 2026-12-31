@@ -9,6 +9,23 @@ const valueAfter = (flag) => {
 };
 const lens = valueAfter('--lens-tag') || 'unknown';
 const startedAt = Date.now();
+// XM_FAKE_PANEL_WAVES="4,2" holds each call until its whole wave has started. A wave that runs its
+// calls one by one never fills up and fails here, and a slow machine only makes the wait longer.
+if (process.env.XM_FAKE_PANEL_WAVES) {
+  const startLog = `${process.env.XM_FAKE_PANEL_LOG}.starts`;
+  const starts = () => readFileSync(startLog, 'utf8').trim().split('\n');
+  appendFileSync(startLog, `${process.pid}\n`);
+  const position = starts().indexOf(String(process.pid)) + 1;
+  let waveEnd = 0;
+  for (const size of process.env.XM_FAKE_PANEL_WAVES.split(',')) if (waveEnd < position) waveEnd += Number(size);
+  while (starts().length < waveEnd) {
+    if (Date.now() - startedAt > 10_000) {
+      process.stderr.write(`fake panel: only ${starts().length} of ${waveEnd} calls started\n`);
+      process.exit(4);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
 if (process.env.XM_FAKE_PANEL_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, Number(process.env.XM_FAKE_PANEL_DELAY_MS)));
 const targetPath = args.find((arg) => arg.endsWith('.patch'));
 const targetFiles = targetPath && existsSync(targetPath)

@@ -472,10 +472,12 @@ describe('xm review executable lifecycle', () => {
     writeFileSync(join(dir, 'multi.patch'), ['a', 'b', 'c'].flatMap((name) => [
       `diff --git a/src/${name}.js b/src/${name}.js`, `--- a/src/${name}.js`, `+++ b/src/${name}.js`, '@@ -1 +1 @@', `-export const ${name} = 0;`, `+export const ${name} = 1;`,
     ]).join('\n'));
-    const started = Date.now();
-    const result = spawnSync('node', [CLI, 'run', 'multi.patch', '--lenses', 'correctness,risk', '--chunk-file-budget', '1', '--max-concurrent-reports', '4', '--run-id', 'two-waves', '--json'], { cwd: dir, env: env(dir, { XM_FAKE_PANEL_DELAY_MS: '150', XM_FAKE_PANEL_MODE: 'clean' }), encoding: 'utf8' });
+    const log = join(dir, 'panel.jsonl');
+    const result = spawnSync('node', [CLI, 'run', 'multi.patch', '--lenses', 'correctness,risk', '--chunk-file-budget', '1', '--max-concurrent-reports', '4', '--run-id', 'two-waves', '--json'], { cwd: dir, env: env(dir, { XM_FAKE_PANEL_DELAY_MS: '150', XM_FAKE_PANEL_MODE: 'clean', XM_FAKE_PANEL_LOG: log, XM_FAKE_PANEL_WAVES: '4,2' }), encoding: 'utf8' });
     expect(result.status).toBe(0);
-    expect(Date.now() - started).toBeLessThan(850);
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse).sort((a, b) => a.started_at - b.started_at);
+    expect(calls).toHaveLength(6);
+    expect(Math.max(...calls.slice(0, 4).map((call) => call.ended_at))).toBeLessThanOrEqual(Math.min(...calls.slice(4).map((call) => call.started_at)));
     const output = JSON.parse(result.stdout);
     expect(output.execution.waves).toBe(2);
     const manifest = JSON.parse(readFileSync(join(dir, '.xm', 'review', 'runs', 'two-waves', 'run.json'), 'utf8'));
