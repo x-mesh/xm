@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, setDefaultTimeout } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { join, dirname, resolve } from 'node:path';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, utimesSync } from 'node:fs';
@@ -8,6 +8,9 @@ import { resolveTaskChecks, taskCheckFingerprint } from '../x-build/lib/x-build/
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI = join(__dirname, '..', 'x-build', 'lib', 'x-build-cli.mjs');
+
+// Some tests run the CLI about 24 times in a row, so a loaded machine needs minutes.
+setDefaultTimeout(120_000);
 
 // X_BUILD_ROOT wins over XM_ROOT in core.mjs's ROOT resolution, and sibling test
 // files (core-unit, cost-engine) set it at module scope — under bun's shared
@@ -250,7 +253,7 @@ describe('content-bound approval and shared review groups', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
-  }, 30000);
+  });
 
   test('completion reports missing, running, and stale task-check evidence separately', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'xb-lifecycle-evidence-'));
@@ -610,8 +613,7 @@ describe('content-bound approval and shared review groups', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
-    // About 24 sequential CLI spawns take 3.5 s alone and over 5 s under full-suite load.
-  }, 30000);
+  });
 
   test('checks-only depth passes the group on group checks without any LLM review', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'xb-lifecycle-checks-'));

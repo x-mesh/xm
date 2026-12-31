@@ -81,8 +81,6 @@ if (process.env[`X_PANEL_SIGDIE_${envModel}`]) {
   await holdForever(); // hold until the signal lands
 }
 if (sessionMode && process.env[`X_PANEL_FAIL_SESSION_${envModel}`]) {
-  const delayMs = Number(process.env[`X_PANEL_DELAY_SESSION_${envModel}`]) || 0;
-  if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
   process.stderr.write('session worker reported (SIGSEGV)\n');
   process.exit(1);
 }

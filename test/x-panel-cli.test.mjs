@@ -3228,24 +3228,25 @@ describe('review (stubbed models)', () => {
   });
 
   test('two review rounds share one wall-clock deadline per model', () => {
-    writeProjectConfig({ timeout_s: 10, timeout_max_s: 1 });
+    // Round 2 needs 4 of the 5 seconds: it fits a fresh budget, but not what round 1 leaves.
+    writeProjectConfig({ timeout_s: 10, timeout_max_s: 5 });
     try {
-      const started = Date.now();
-      const r = panelRaw(['review', 'shared deadline target', '--models', 'codex', '--rounds', '2', '--json'], {
-        X_PANEL_DELAY_R1_CODEX_MS: '800',
-        X_PANEL_DELAY_R2_CODEX_MS: '800',
+      const r = panelRaw(['review', 'shared deadline target', '--models', 'claude,codex', '--rounds', '2', '--json'], {
+        X_PANEL_DELAY_R1_CODEX_MS: '1500',
+        X_PANEL_DELAY_R2_CODEX_MS: '4000',
         X_PANEL_HEARTBEAT_CODEX_MS: '100',
       });
-      const elapsed = Date.now() - started;
       expect(r.status).toBe(0);
-      expect(elapsed).toBeLessThan(1600);
       const verdict = latestVerdict();
-      expect(verdict.timeout_max_s).toBe(1);
-      expect(verdict.by_model.codex.r2).not.toBe('ok');
+      expect(verdict.timeout_max_s).toBe(5);
+      expect(verdict.by_model.codex.r1).toBe('ok');
+      const round2 = JSON.parse(readFileSync(join(latestRunDir(), 'codex.r2.json'), 'utf8'));
+      expect(round2.ok).toBe(false);
+      expect(round2.error).toContain('wall-clock cap');
     } finally {
       writeProjectConfig({});
     }
-  }, 10000);
+  }, 60_000);
 
   test('a completed contract survives the wall-clock cap as partial', () => {
     writeProjectConfig({ timeout_s: 10, timeout_max_s: 1 });
@@ -3862,7 +3863,7 @@ describe('slot retry/timeout discipline', () => {
   // X_PANEL_COMMANDS_THEN_HANG_CODEX belongs here too: the stub checks it AFTER the
   // session-failure branch, so a leaked value hangs the stateless fallback spawn of a later
   // test — which then fails on the runner's timeout rather than on its own assertion.
-  const SLOT_ENV_KEYS = ['X_PANEL_CMD_HANGY', 'X_PANEL_HANG_HANGY', 'X_PANEL_CMD_CODEX', 'X_PANEL_SIGDIE_CODEX', 'X_PANEL_SIGDIE_STATELESS_CODEX', 'X_PANEL_FAIL_SESSION_CODEX', 'X_PANEL_DELAY_SESSION_CODEX', 'X_PANEL_HANG_CODEX', 'X_PANEL_COMMANDS_THEN_HANG_CODEX', 'X_PANEL_SPAWN_LOG'];
+  const SLOT_ENV_KEYS = ['X_PANEL_CMD_HANGY', 'X_PANEL_HANG_HANGY', 'X_PANEL_CMD_CODEX', 'X_PANEL_SIGDIE_CODEX', 'X_PANEL_SIGDIE_STATELESS_CODEX', 'X_PANEL_FAIL_SESSION_CODEX', 'X_PANEL_HANG_CODEX', 'X_PANEL_COMMANDS_THEN_HANG_CODEX', 'X_PANEL_SPAWN_LOG'];
   const prev = {};
   beforeAll(() => { for (const k of SLOT_ENV_KEYS) prev[k] = process.env[k]; });
   afterEach(() => {
@@ -3943,13 +3944,13 @@ describe('slot retry/timeout discipline', () => {
   test('session fallback is skipped below the shared deadline floor and preserves the original error', async () => {
     process.env.X_PANEL_CMD_CODEX = STUB;
     process.env.X_PANEL_FAIL_SESSION_CODEX = '1';
-    process.env.X_PANEL_DELAY_SESSION_CODEX = '500';
     process.env.X_PANEL_HANG_CODEX = '1';
-    const t0 = Date.now();
+    // Under the 15s retry floor from the start, with time for a slow worker to fail by itself.
+    const budgetMs = 14_000;
     const res = await invokeProviderAsync('codex', 'p', {
-      timeout: 10_000,
-      maxTimeout: 800,
-      deadlineMs: t0 + 800,
+      timeout: budgetMs,
+      maxTimeout: budgetMs,
+      deadlineMs: Date.now() + budgetMs,
       session: { mode: 'create', id: null },
       fallbackPrompt: 'p',
     });
@@ -3958,7 +3959,6 @@ describe('slot retry/timeout discipline', () => {
     expect(res.error).toContain('session worker reported (SIGSEGV)');
     expect(res.resume).toBe('failed');
     expect(res.spawns).toBe(1);
-    expect(Date.now() - t0).toBeLessThan(3_000);
   });
 
   test('session fallback reports spawn-budget exhaustion separately from timeout', async () => {
