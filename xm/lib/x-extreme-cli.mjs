@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * x-extreme-cli.mjs — the yardstick behind /xm:extreme. It scores committed
+ * x-extreme-cli.mjs — the yardstick behind /xm:what-if. It scores committed
  * attempts (faster, smaller) and tests claims (break, bugs, prove), so that a
  * result is a recorded measurement and not the model's own claim.
  */
@@ -19,7 +19,7 @@ const DEFAULT_RUNS = 3;
 const ROUNDING_ERROR = 1e-9;
 const MEASURED_MODES = ['faster', 'smaller'];
 
-const USAGE = `Usage: xm extreme <command>
+const USAGE = `Usage: xm what-if <command>
 
 Measured modes: a score, committed attempts, keep or revert
   init --target TEXT --goal 100x --measure CMD --check CMD --protect PATH
@@ -261,7 +261,7 @@ if (isMainModule(import.meta.url)) {
       else print(result);
       process.exitCode = code;
     } catch (error) {
-      process.stderr.write(`xm extreme: ${error.message}\n${error instanceof UsageError ? `\n${USAGE}` : ''}`);
+      process.stderr.write(`xm what-if: ${error.message}\n${error instanceof UsageError ? `\n${USAGE}` : ''}`);
       process.exitCode = error.exitCode ?? (error instanceof UsageError ? 2 : 1);
     }
   }

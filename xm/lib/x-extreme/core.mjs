@@ -1,4 +1,4 @@
-/** Helpers shared by the measured and the evidence modes of `xm extreme`. */
+/** Helpers shared by the measured and the evidence modes of `xm what-if`. */
 
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -161,7 +161,7 @@ export function load(id, modes) {
   const latest = existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith('.json')).sort().at(-1) : undefined;
   if (id && !/^[\w-]+$/.test(id)) throw new UsageError('--id has an invalid format');
   const file = id ? `${id}.json` : latest;
-  if (!file || !existsSync(join(dir, file))) throw new Error('no extreme run found; start one with `xm extreme init` or `xm extreme open`');
+  if (!file || !existsSync(join(dir, file))) throw new Error('no extreme run found; start one with `xm what-if init` or `xm what-if open`');
   const run = JSON.parse(readFileSync(join(dir, file), 'utf8'));
   run.mode ??= 'faster'; // runs recorded before the other modes existed
   if (modes && !modes.includes(run.mode)) throw new UsageError(`run ${run.id} uses the ${run.mode} mode, which does not have this command; pass --id for another run`);

@@ -450,7 +450,7 @@ finding 생명주기·판정·수렴 정책은 계속 x-review가 소유합니�
 **`xm` 코어에 번들됨 (별도 marketplace 플러그인 아님):** `/xm:ship` 릴리스 자동화 · `/xm:write` PR·issue·릴리스 문서 작성 · `/xm:writing-muse` 직접 쓰는 글의 편집자 · `x-sync` 멀티 머신 동기화 서버 · `/xm:toss` + `/xm:inbox` 프로젝트 간 버그 핸드오프 · `/xm:relay` 로컬 Claude·Codex 세션 메시지와 AGY 세션 메시지 — 아래 [x-ship](#x-ship), [xm:write](#xmwrite), [xm:writing-muse](#xmwriting-muse), [x-sync](#x-sync), [toss / inbox](#프로젝트-간-핸드오프--toss--inbox) 참고.
 `/xm:mutate`도 같은 방식으로 번들됩니다 — 코어에 함께 들어 있는 `xm mutate` 명령을 실행하기 때문입니다. Codex에서는 `$xm:mutate`로 노출되고, 평면 별칭 `$xm-mutate`도 그대로 씁니다. [뮤테이션 테스팅](#뮤테이션-테스팅--xmmutate) 참고.
 `/xm:batch`도 같은 방식으로 번들됩니다. x-build의 `xm batch` 명령을 실행합니다. [topic별 병렬 PR](#topic별-병렬-pr--xmbatch) 참고.
-`/xm:extreme`도 같은 방식으로 번들됩니다. `xm extreme` 명령을 실행합니다. [극한 목표](#극한-목표--xmextreme) 참고.
+`/xm:what-if`도 같은 방식으로 번들됩니다. `xm what-if` 명령을 실행합니다. [극한 목표](#극한-목표--xmwhat-if) 참고.
 
 ---
 
@@ -827,17 +827,19 @@ xm next --json          # 후보, 출처, batch 명령을 JSON으로
 
 ---
 
-### 극한 목표 — `/xm:extreme`
+### 극한 목표 — `/xm:what-if`
 
-`/xm:extreme`은 100배 속도처럼 극단적인 목표를 정해 기존 코드를 고치거나 검증합니다. 모델이 자기 결과를 판정하지 않고, `xm extreme` 명령이 지정한 명령을 실행해 판정을 기록합니다.
+`/xm:what-if`은 100배 속도처럼 극단적인 목표를 정해 기존 코드를 고치거나 검증합니다. 모델이 자기 결과를 판정하지 않고, `xm what-if` 명령이 지정한 명령을 실행해 판정을 기록합니다.
+
+인자 없이 `/xm:what-if`를 호출하면 도전 과제가 최소 여섯 개 나옵니다. 기존 CLI 명령 `xm extreme`은 별칭으로 유지되며, 이전 실행 기록도 읽을 수 있습니다.
 
 ```bash
-/xm:extreme faster 전체 테스트                 # 기본 목표: 100배
-/xm:extreme smaller 50% src/parser           # 기본 목표: 코드 50% 감소
-/xm:extreme break 설정 저장                    # 경쟁 상태, 느린 상대, 자원 고갈 재현
-/xm:extreme bugs src/parser                  # 과거 버그 수정을 속성 테스트로 변환
-/xm:extreme prove "모든 계획 순서는 의존 관계를 지킨다"
-xm extreme status                            # 시도나 주장별 판정
+/xm:what-if faster 전체 테스트                 # 기본 목표: 100배
+/xm:what-if smaller 50% src/parser           # 기본 목표: 코드 50% 감소
+/xm:what-if break 설정 저장                    # 경쟁 상태, 느린 상대, 자원 고갈 재현
+/xm:what-if bugs src/parser                  # 과거 버그 수정을 속성 테스트로 변환
+/xm:what-if prove "모든 계획 순서는 의존 관계를 지킨다"
+xm what-if status                            # 시도나 주장별 판정
 ```
 
 - `faster`와 `smaller`는 커밋을 하나씩 채점합니다. 점수가 좋아지고 검사도 통과한 시도만 남깁니다. 마지막에는 최적화할 때 쓰지 않은 별도 검사로 가장 좋은 커밋을 확인합니다.

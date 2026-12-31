@@ -1,5 +1,5 @@
 /**
- * The evidence modes of `xm extreme`: break, bugs, and prove. Each claim is
+ * The evidence modes of `xm what-if`: break, bugs, and prove. Each claim is
  * tested together with a run that must come out the other way, because a
  * broken harness and a real finding both look like a failing command.
  */

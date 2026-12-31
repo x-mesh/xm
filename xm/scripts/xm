@@ -35,6 +35,9 @@ self_register() {
   case "$CMD" in
     help|--help|-h|version|--version|-v|which|init|setup|project) return 0 ;;
   esac
+  case "$CMD:${1:-}" in
+    what-if:status|extreme:status) return 0 ;;
+  esac
   [ -d ".xm" ] || [ -f ".git" ] || [ -d ".git" ] || return 0
   local libPath
   libPath="$(plugin_lib xm lib 2>/dev/null)" || return 0
@@ -266,7 +269,7 @@ _xm_init_project() {
   fi
 }
 
-self_register
+self_register "${1:-}"
 
 # --- Terminal instrumentation (best-effort dispatcher ledger) ---
 # Record a `dispatcher` activity trace after the real command finishes, on every
@@ -500,10 +503,10 @@ case "$CMD" in
     node "$LIB_PATH/x-local-fix-cli.mjs" "$@"
     ;;
 
-  extreme)
+  what-if|extreme)
     LIB_PATH="$(plugin_lib xm lib)"
     if [ -z "$LIB_PATH" ] || [ ! -f "$LIB_PATH/x-extreme-cli.mjs" ]; then
-      echo "xm extreme: x-extreme-cli.mjs not found under $LIB" >&2
+      echo "xm what-if: x-extreme-cli.mjs not found under $LIB" >&2
       exit 1
     fi
     node "$LIB_PATH/x-extreme-cli.mjs" "$@"
@@ -1373,8 +1376,8 @@ Commands:
   solver <subcmd>                     Structured problem solving
   relay sessions|send|chat            List live sessions, send messages, or pick recipients
   local-fix <project> ...             Prepare an audited target-project worktree fix
-  extreme init|measure|audit|status   Score committed attempts (faster, smaller) and decide keep or revert
-  extreme open|try|status             Test claims (break, bugs, prove) and record the verdict
+  what-if init|measure|audit|status   Score committed attempts (faster, smaller) and decide keep or revert
+  what-if open|try|status             Test claims (break, bugs, prove) and record the verdict
   score --parts ... --weights ...     Compute weighted score (shared utility)
   install [--target T] [--global]     Install xm SKILLs into Cursor/Codex/Kiro/Antigravity/OpenCode
   install --list-installed            List all installed manifests as JSON

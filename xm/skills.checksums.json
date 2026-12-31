@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1798721756593,
+  "generatedAt": 1798731050249,
   "version": 3,
   "skills": [
     {
@@ -56,17 +56,6 @@
       "assetsSha256": "ba6854ca7e8164666c7c3586f1631573febdf839d706e8ef4b9970c2d1432781",
       "assetFiles": 17,
       "assetBytes": 65446
-    },
-    {
-      "plugin": "extreme",
-      "sha256": "097b8ff7367b76369c2d0c17e5cc161f84c9cfbba31e2b21ab34eded4b7a9f97",
-      "bytes": 18828,
-      "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "referenceFiles": 0,
-      "referenceBytes": 0,
-      "assetsSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "assetFiles": 0,
-      "assetBytes": 0
     },
     {
       "plugin": "gate",
@@ -342,6 +331,17 @@
       "assetsSha256": "476a040ead58ea167a20bacd9251b483dd2eff86eb85ac15cee4dbe8951be70f",
       "assetFiles": 9,
       "assetBytes": 10713
+    },
+    {
+      "plugin": "what-if",
+      "sha256": "b0aa24f2172d43679697fbe0facaa1c0486bde5a09b1650365bd727c91039401",
+      "bytes": 5285,
+      "referencesSha256": "e272809c74d6e116d1c1b6dd01d6e49b8793a79e6a8122069f5367a610539ae9",
+      "referenceFiles": 2,
+      "referenceBytes": 9115,
+      "assetsSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "assetFiles": 0,
+      "assetBytes": 0
     },
     {
       "plugin": "write",

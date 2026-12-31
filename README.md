@@ -449,7 +449,7 @@ This is a *capability*, available today; proving it produces measurably better o
 **Bundled in `xm` core (not separate marketplace plugins):** `/xm:ship` release automation · `/xm:write` PR, issue, and release documents · `/xm:writing-muse` editor for your own writing · `x-sync` multi-machine sync server · `/xm:toss` + `/xm:inbox` cross-project bug handoff · `/xm:relay` local Claude and Codex session messages plus AGY session messages — see [x-ship](#x-ship), [xm:write](#xmwrite), [xm:writing-muse](#xmwriting-muse), [x-sync](#x-sync) and [toss / inbox](#cross-project-handoff--toss--inbox) below.
 `/xm:mutate` is bundled the same way — it drives the `xm mutate` command that ships with core. Codex exposes it as `$xm:mutate`, with `$xm-mutate` kept as a flat alias. See [Mutation testing](#mutation-testing--xmmutate).
 `/xm:batch` is bundled the same way. It drives the `xm batch` command of x-build. See [Parallel topic PRs](#parallel-topic-prs--xmbatch).
-`/xm:extreme` is bundled the same way. It drives the `xm extreme` command. See [Extreme goals](#extreme-goals--xmextreme).
+`/xm:what-if` is bundled the same way. It drives the `xm what-if` command. See [Extreme goals](#extreme-goals--xmwhat-if).
 
 ---
 
@@ -830,17 +830,19 @@ The order is your open PRs in the current repository, then active inbox items, t
 
 ---
 
-### Extreme goals — `/xm:extreme`
+### Extreme goals — `/xm:what-if`
 
-`/xm:extreme` pursues an extreme goal for existing code, such as 100x speed. The `xm extreme` command runs your commands and records each verdict. The model does not judge its own result.
+`/xm:what-if` pursues an extreme goal for existing code, such as 100x speed. The `xm what-if` command runs your commands and records each verdict. The model does not judge its own result.
+
+Use `/xm:what-if` without arguments to get at least six challenges to choose from. The old CLI command `xm extreme` remains an alias and can read existing runs.
 
 ```bash
-/xm:extreme faster the test suite            # default goal: 100x
-/xm:extreme smaller 50% src/parser           # default goal: 50% less code
-/xm:extreme break config saves               # reproduce races, slow peers, and exhausted resources
-/xm:extreme bugs src/parser                  # turn past bug fixes into property tests
-/xm:extreme prove "every plan order respects its dependencies"
-xm extreme status                            # attempts or claims with their verdicts
+/xm:what-if faster the test suite            # default goal: 100x
+/xm:what-if smaller 50% src/parser           # default goal: 50% less code
+/xm:what-if break config saves               # reproduce races, slow peers, and exhausted resources
+/xm:what-if bugs src/parser                  # turn past bug fixes into property tests
+/xm:what-if prove "every plan order respects its dependencies"
+xm what-if status                            # attempts or claims with their verdicts
 ```
 
 - `faster` and `smaller` score one commit at a time. An attempt stays only if the score improves and your check passes. A held-out check then audits the best commit.
