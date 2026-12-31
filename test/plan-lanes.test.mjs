@@ -145,7 +145,7 @@ function laneVerified(ctx, id, content = id + '\n') {
 }
 
 describe('xm build progress lanes', () => {
-  test('two lanes of one step branch from the same base', () => {
+  test('a lane branches from the root HEAD of its start and keeps that base', () => {
     const ctx = setup();
     try {
       finishP(ctx);
@@ -155,21 +155,22 @@ describe('xm build progress lanes', () => {
       const a = json(started);
       expect(a).toMatchObject({ status: 'started', task: 'A', lane_branch: 'xm-lane/' + RUN + '/A', base: head });
       expect(existsSync(join(a.lane_path, 'src', 'p.txt'))).toBe(true);
-      // The root moves on before B starts; B still branches from the step base.
+      // The root moves on before B starts, as it does when another lane is merged.
       writeFileSync(join(ctx.cwd, 'NOTES.md'), 'n\n');
       git(ctx.cwd, 'add', 'NOTES.md');
       git(ctx.cwd, 'commit', '-qm', 'notes');
       const b = json(progress(ctx, 'start', 'B'));
-      expect(b.base).toBe(head);
-      expect(git(b.lane_path, 'rev-parse', 'HEAD')).toBe(head);
+      const moved = git(ctx.cwd, 'rev-parse', 'HEAD');
+      expect(b.base).toBe(moved);
+      expect(git(b.lane_path, 'rev-parse', 'HEAD')).toBe(moved);
       const data = progressFile(ctx);
-      expect(data.step_bases['1']).toBe(head);
       expect(data.tasks.A.lane).toEqual({ branch: 'xm-lane/' + RUN + '/A', path: a.lane_path, base: head });
       expect(data.tasks.A.baseline_head).toBe(head);
       // Starting again reuses the lane and keeps the first baseline.
       writeFileSync(join(a.lane_path, 'src', 'a.txt'), 'a\n');
       const again = json(progress(ctx, 'start', 'A'));
       expect(again.lane_path).toBe(a.lane_path);
+      expect(again.base).toBe(head);
       expect(progressFile(ctx).tasks.A.baseline_files['src/a.txt']).toBeNull();
       expect(statuses(ctx)).toEqual({ P: 'verified', A: 'in_progress', B: 'in_progress' });
     } finally { cleanup(ctx); }
@@ -425,7 +426,6 @@ describe('xm build progress lanes', () => {
       expect(merge.code).toBe(1);
       expect(merge.stderr).toContain('is not a lane task');
       expect(gkCalls(ctx)).toEqual([]);
-      expect(progressFile(ctx).step_bases).toBeUndefined();
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 });
@@ -487,20 +487,19 @@ describe('xm build progress lanes: review fixes', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
-  test('a first lane start that fails to create the worktree stores no step base', () => {
+  test('a lane start that fails to create the worktree stores no record', () => {
     const ctx = setup();
     try {
       finishP(ctx);
       const failed = progress(ctx, 'start', 'A', { X_BUILD_GK_ARGV: JSON.stringify(['node', '-e', 'process.exit(1)']) });
       expect(failed.code).toBe(1);
-      expect(progressFile(ctx).step_bases).toBeUndefined();
+      expect(progressFile(ctx).tasks.A).toBeUndefined();
       writeFileSync(join(ctx.cwd, 'NOTES.md'), 'n\n');
       git(ctx.cwd, 'add', 'NOTES.md');
       git(ctx.cwd, 'commit', '-qm', 'notes');
       const head = git(ctx.cwd, 'rev-parse', 'HEAD');
       const started = json(progress(ctx, 'start', 'A'));
       expect(started.base).toBe(head);
-      expect(progressFile(ctx).step_bases['1']).toBe(head);
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
