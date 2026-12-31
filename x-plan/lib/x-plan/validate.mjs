@@ -171,6 +171,11 @@ export function validatePlanEnvelope(input) {
   if (value.execution?.lanes) value.steps.filter((step) => step.length > 1).forEach((step) => {
     const tasks = step.map((id) => taskById.get(id)).filter(Boolean);
     for (const task of tasks) if (!task.verify_commands) errors.push(issue('execution.lane_needs_verify', `tasks[${value.tasks.indexOf(task)}].verify_commands`, `lane task ${task.id} needs verify_commands`));
+    // A lane is verified before any lane of its step is merged, so a consumer's lane never holds
+    // its producer's work and a contract dependency inside one lane step cannot be verified.
+    for (const task of tasks) for (const dep of (task.contract_deps || []).filter((id) => step.includes(id))) {
+      errors.push(issue('execution.lane_contract_dep', `tasks[${value.tasks.indexOf(task)}].contract_deps`, `${task.id} and ${dep} share a lane step, but ${task.id}'s lane is verified before ${dep} is merged; schedule ${task.id} in a later step`));
+    }
     tasks.forEach((a, i) => tasks.slice(i + 1).forEach((b) => {
       const shared = a.expected_files.filter((file) => b.expected_files.includes(file));
       if (shared.length) errors.push(issue('execution.lane_shared_file', 'steps', `${a.id} and ${b.id} run in the same lane step but both list ${shared.join(', ')}`));
