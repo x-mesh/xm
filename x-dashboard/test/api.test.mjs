@@ -1492,6 +1492,17 @@ describe('PATCH /api/config — concurrent saves', () => {
     expect(Array.from({ length: 100 }, (_, i) => `cli_${i}`).filter((key) => !(key in saved))).toEqual([]);
     expect(Array.from({ length: request }, (_, i) => `patch_${i}`).filter((key) => !(key in saved))).toEqual([]);
   }, 30_000);
+
+  it('serves reads while a config write waits for another process', async () => {
+    const lock = CONFIG_PATH + '.lock';
+    writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    const write = fetch(BASE + '/api/config', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{"mode":"developer"}' });
+    try {
+      await new Promise((done) => setTimeout(done, 100));
+      expect((await fetch(BASE + '/api/config')).status).toBe(200);
+    } finally { rmSync(lock); }
+    expect((await write).status).toBe(200);
+  }, 10_000);
 });
 
 describe('GET/PATCH /api/config?tier=build-local round trip (R2, config-gap-close)', () => {

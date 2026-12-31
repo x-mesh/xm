@@ -1,5 +1,6 @@
 /** Helpers shared by the measured and the evidence modes of `xm extreme`. */
 
+import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -142,7 +143,7 @@ export function requireIgnoredStore() {
   if (spawnSync('git', ['check-ignore', '-q', join(storeDir(), `${newId()}.json`)]).status !== 0) throw new Error('add .xm/ to .gitignore first; run records must stay outside the attempt commits');
 }
 
-export const newId = () => new Date().toISOString().replace(/\D/g, '').slice(0, 17);
+export const newId = () => new Date().toISOString().replace(/\D/g, '') + '-' + randomUUID();
 
 export function save(run) {
   mkdirSync(storeDir(), { recursive: true });

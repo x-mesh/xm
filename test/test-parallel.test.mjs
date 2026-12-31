@@ -31,7 +31,7 @@ test('the run plan names only test files that exist', () => {
 
 test('runs every file and fails when one test fails', () => {
   expect(run()).toMatchObject({ code: 0, output: expect.stringContaining('Ran 2 tests across 2 files.') });
-  addTest('c.test.mjs', "throw new Error('broken');");
+  addTest('실패.test.mjs', "throw new Error('broken');");
   const failed = run();
   expect(failed.code).toBe(1);
   expect(failed.output).toMatch(/^ 2 pass\n 1 fail$/m);
