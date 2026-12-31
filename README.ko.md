@@ -450,6 +450,7 @@ finding 생명주기·판정·수렴 정책은 계속 x-review가 소유합니�
 **`xm` 코어에 번들됨 (별도 marketplace 플러그인 아님):** `/xm:ship` 릴리스 자동화 · `/xm:write` PR·issue·릴리스 문서 작성 · `/xm:writing-muse` 직접 쓰는 글의 편집자 · `x-sync` 멀티 머신 동기화 서버 · `/xm:toss` + `/xm:inbox` 프로젝트 간 버그 핸드오프 · `/xm:relay` 로컬 Claude·Codex 세션 메시지와 AGY 세션 메시지 — 아래 [x-ship](#x-ship), [xm:write](#xmwrite), [xm:writing-muse](#xmwriting-muse), [x-sync](#x-sync), [toss / inbox](#프로젝트-간-핸드오프--toss--inbox) 참고.
 `/xm:mutate`도 같은 방식으로 번들됩니다 — 코어에 함께 들어 있는 `xm mutate` 명령을 실행하기 때문입니다. Codex에서는 `$xm:mutate`로 노출되고, 평면 별칭 `$xm-mutate`도 그대로 씁니다. [뮤테이션 테스팅](#뮤테이션-테스팅--xmmutate) 참고.
 `/xm:batch`도 같은 방식으로 번들됩니다. x-build의 `xm batch` 명령을 실행합니다. [topic별 병렬 PR](#topic별-병렬-pr--xmbatch) 참고.
+`/xm:extreme`도 같은 방식으로 번들됩니다. `xm extreme` 명령을 실행합니다. [극한 목표](#극한-목표--xmextreme) 참고.
 
 ---
 
@@ -825,6 +826,24 @@ xm next --json          # 후보, 출처, batch 명령을 JSON으로
 순서는 현재 저장소에서 내가 연 PR, 처리 중이거나 새로 온 inbox 항목, 모든 x-build 프로젝트의 열린 later 항목입니다. 체크가 통과한 PR이 맨 앞에 옵니다. GitHub가 머지 가능 여부를 아직 계산하지 않은 PR도 `xm pr land`가 다시 확인하므로 머지할 수 있는 PR로 봅니다. later 항목은 영향도가 `unknown`이나 `low`인 것이 `none`보다 앞서고, 같은 단계 안에서는 오래된 것이 먼저 옵니다. 고른 항목 중 PR이 아닌 것이 두 개 이상이면 그 항목들을 넘기는 `/xm:batch` 명령도 출력합니다. 서로 독립적인지는 `xm:batch`가 판단합니다. `gh`가 실패하면 그 사실을 알리고 나머지 출처의 후보만 보여 줍니다.
 
 ---
+
+### 극한 목표 — `/xm:extreme`
+
+`/xm:extreme`은 100배 속도처럼 극단적인 목표를 정해 기존 코드를 고치거나 검증합니다. 모델이 자기 결과를 판정하지 않고, `xm extreme` 명령이 지정한 명령을 실행해 판정을 기록합니다.
+
+```bash
+/xm:extreme faster 전체 테스트                 # 기본 목표: 100배
+/xm:extreme smaller 50% src/parser           # 기본 목표: 코드 50% 감소
+/xm:extreme break 설정 저장                    # 경쟁 상태, 느린 상대, 자원 고갈 재현
+/xm:extreme bugs src/parser                  # 과거 버그 수정을 속성 테스트로 변환
+/xm:extreme prove "모든 계획 순서는 의존 관계를 지킨다"
+xm extreme status                            # 시도나 주장별 판정
+```
+
+- `faster`와 `smaller`는 커밋을 하나씩 채점합니다. 점수가 좋아지고 검사도 통과한 시도만 남깁니다. 마지막에는 최적화할 때 쓰지 않은 별도 검사로 가장 좋은 커밋을 확인합니다.
+- `break`, `bugs`, `prove`는 주장을 하나씩 검증합니다. 증거가 부족한 주장은 미확인으로 남습니다. `proved`는 직접 정한 유한한 범위에서만 유효합니다.
+
+`.xm/`을 `.gitignore`에 넣고 별도 브랜치나 worktree에서 실행하세요. 커밋하지 않은 변경이 있으면 명령이 실행을 거부합니다.
 
 ### 뮤테이션 테스팅 — `/xm:mutate`
 

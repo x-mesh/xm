@@ -449,6 +449,7 @@ This is a *capability*, available today; proving it produces measurably better o
 **Bundled in `xm` core (not separate marketplace plugins):** `/xm:ship` release automation · `/xm:write` PR, issue, and release documents · `/xm:writing-muse` editor for your own writing · `x-sync` multi-machine sync server · `/xm:toss` + `/xm:inbox` cross-project bug handoff · `/xm:relay` local Claude and Codex session messages plus AGY session messages — see [x-ship](#x-ship), [xm:write](#xmwrite), [xm:writing-muse](#xmwriting-muse), [x-sync](#x-sync) and [toss / inbox](#cross-project-handoff--toss--inbox) below.
 `/xm:mutate` is bundled the same way — it drives the `xm mutate` command that ships with core. Codex exposes it as `$xm:mutate`, with `$xm-mutate` kept as a flat alias. See [Mutation testing](#mutation-testing--xmmutate).
 `/xm:batch` is bundled the same way. It drives the `xm batch` command of x-build. See [Parallel topic PRs](#parallel-topic-prs--xmbatch).
+`/xm:extreme` is bundled the same way. It drives the `xm extreme` command. See [Extreme goals](#extreme-goals--xmextreme).
 
 ---
 
@@ -828,6 +829,24 @@ xm next --json          # candidates, sources, and a batch command as JSON
 The order is your open PRs in the current repository, then active inbox items, then open later items of every x-build project. A PR with passed checks comes first. A PR whose mergeable state GitHub has not computed yet still counts as ready, because `xm pr land` checks it again. A later item with impact `unknown` or `low` comes before impact `none`. Within one level, the oldest item comes first. If two or more picks are not PRs, the command also prints a `/xm:batch` line for them. `xm:batch` decides whether they are independent. If `gh` fails, the command reports it and lists the other sources.
 
 ---
+
+### Extreme goals — `/xm:extreme`
+
+`/xm:extreme` pursues an extreme goal for existing code, such as 100x speed. The `xm extreme` command runs your commands and records each verdict. The model does not judge its own result.
+
+```bash
+/xm:extreme faster the test suite            # default goal: 100x
+/xm:extreme smaller 50% src/parser           # default goal: 50% less code
+/xm:extreme break config saves               # reproduce races, slow peers, and exhausted resources
+/xm:extreme bugs src/parser                  # turn past bug fixes into property tests
+/xm:extreme prove "every plan order respects its dependencies"
+xm extreme status                            # attempts or claims with their verdicts
+```
+
+- `faster` and `smaller` score one commit at a time. An attempt stays only if the score improves and your check passes. A held-out check then audits the best commit.
+- `break`, `bugs`, and `prove` test one claim at a time. A claim without enough evidence stays unconfirmed. `proved` covers only the finite domain that you state.
+
+Add `.xm/` to `.gitignore` and work on a dedicated branch or worktree. The commands refuse uncommitted changes.
 
 ### Mutation testing — `/xm:mutate`
 
