@@ -21,7 +21,7 @@ Each row needs a control: the same workload and assertions without the condition
 | Death between two writes | Two files, or a side effect and its record | `kill -9` when the process reaches the pause between them, then a normal start | The next start fails, or trusts half of the change |
 | Abandoned lock | Lock files, pid files | Leave the lock of a killed process | Every later run waits or refuses |
 | Reused pid | A liveness test that uses only the pid | Write the pid of an unrelated live process, such as `sleep`, into the leftover lock | The lock looks held for as long as that process lives |
-| Orphaned children | Commands that start other processes | Stop only the parent with SIGTERM | A child keeps the port, the lock, or the CPU |
+| Orphaned children | Commands that start other processes | Stop only the parent with SIGTERM, record the child's pid, and kill it at the end of every run | A child keeps the port, the lock, or the CPU |
 
 ## Peers
 
@@ -39,7 +39,7 @@ Each row needs a control: the same workload and assertions without the condition
 | Full disk or cut write | Writes in place, unchecked write results | `ulimit -f` in a subshell for a write that stops partway, `/dev/full` for `ENOSPC` on a configurable path | The good file is replaced by a truncated one |
 | No file descriptors | Files or sockets opened in a loop | `ulimit -n 40` in a subshell | The failure is reported as "not found" or as an empty result |
 | Large input, small memory | Whole files or lists held in memory | Inputs at 10x steps with `NODE_OPTIONS=--max-old-space-size=<MB>`, or a container limit | A crash, or time that grows with the square of the input |
-| Busy machine | Short timeouts, polling, sleeps used for ordering | More busy processes than cores, pinned with `taskset` to the cores that the target uses | A healthy peer is declared dead |
+| Busy machine | Short timeouts, polling, sleeps used for ordering | Pin the target and two or three busy loops to one core: `taskset -c 0 timeout 20 <command>` for each of them | A healthy peer is declared dead |
 
 ## Environment and data
 
@@ -70,7 +70,7 @@ fs.renameSync = (from, to) => {
 require('module').syncBuiltinESMExports();
 ```
 
-Wait for the `REACHED` file before you act, and create `GO` to continue. A fixed sleep only makes the overlap likely. Without `syncBuiltinESMExports()`, `import { renameSync } from 'node:fs'` still gets the original function. Shift the clock in the same way by replacing `Date.now`. That does not change `new Date()` or the times that the file system writes.
+Wait for the `REACHED` file before you act, and create `GO` to continue. Put both files in a new temporary directory for each run. A `GO` file left by an earlier run cancels the pause, and an old `REACHED` file reports a pause that did not happen. A fixed sleep only makes the overlap likely. Without `syncBuiltinESMExports()`, `import { renameSync } from 'node:fs'` still gets the original function. Shift the clock in the same way by replacing `Date.now`. That does not change `new Date()` or the times that the file system writes.
 
 Check that the condition was present in every stress run. Otherwise a pass says nothing:
 
@@ -79,4 +79,4 @@ Check that the condition was present in every stress run. Otherwise a pass says 
 - A Node.js program that writes with `console.log` can exit with 0 after its reader closed the pipe. Judge the work that should have followed, not the exit code.
 - A pause proves that the overlap is possible, not that it happens. After a claim is reproduced with a pause, try the same claim without one to learn whether normal use reaches it.
 
-Keep these conditions inside one process tree and temporary directories. Do not fill a real disk, change the system clock, or exhaust memory for the whole machine.
+Keep these conditions inside one process tree and temporary directories. Do not fill a real disk, change the system clock, load every core, or exhaust memory for the whole machine. Stop every process that a run started, also when the run fails: a leftover one can hold a port or a core and spoil the next control run.
