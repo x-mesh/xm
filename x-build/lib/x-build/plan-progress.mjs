@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { modifyJSON, readJSON, writeMD, exitFail } from './core.mjs';
+import { modifyJSON, readJSON, writeMD, exitFail } from './cli-io.mjs';
 import { cmdMerge, isLaneTask, startLane, verifyLane } from './plan-lanes.mjs';
 import { schedule, unmet } from './plan-schedule.mjs';
 

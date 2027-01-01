@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
-import { mkdtempSync, rmSync, mkdirSync, existsSync, readFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, existsSync, readFileSync, chmodSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -147,6 +147,66 @@ describe('xm dispatcher — terminal instrumentation', () => {
       xm(args);
       expect(dispatcherEntry()).toBeNull();
     }
+  });
+});
+
+describe('xm build progress — one node process', () => {
+  // Counts node starts through a shim in PATH. The dispatcher starts every node by name.
+  function countedXm(args, { before = ':', exec = 'exec' } = {}) {
+    const bin = join(sandbox, 'bin');
+    const log = join(sandbox, 'node.log');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'node'), `#!/bin/sh\necho "$1" >> "${log}"\n${before}\n${exec} "${spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout.trim()}" "$@"\nexit $?\n`);
+    chmodSync(join(bin, 'node'), 0o755);
+    rmSync(log, { force: true });
+    const r = spawnSync('bash', [DISPATCHER, ...args], { cwd: sandbox, encoding: 'utf8', timeout: 20000, env: { ...process.env, HOME: home, XM_LIB: REPO, XM_ROOT: xmRoot, PATH: `${bin}:${process.env.PATH}` } });
+    return { exitCode: r.status, stderr: r.stderr, nodes: readFileSync(log, 'utf8').trim().split('\n').map((path) => path.split('/').pop()) };
+  }
+  const registered = () => JSON.parse(readFileSync(join(home, '.xm', 'projects.json'), 'utf8')).projects.length;
+
+  test('registers a new project once, then records the activity without another process', () => {
+    expect(countedXm(['build', 'progress', 'next']).nodes).toEqual(['x-projects-cli.mjs', 'x-build-cli.mjs']);
+    expect(registered()).toBe(1);
+    resetLedger();
+    const r = countedXm(['build', 'progress', 'next']);
+    expect(r.nodes).toEqual(['x-build-cli.mjs']);
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toBe('invalid or missing --plan run id\n');
+    const e = dispatcherEntry();
+    expect(e.note).toBe('build progress');
+    expect(e.status).toBe('error');
+    expect(e.head).toBe(git(['rev-parse', 'HEAD'], sandbox).stdout.trim());
+  });
+
+  test('the dispatcher records by itself when the command could not', () => {
+    countedXm(['build', 'progress', 'next']);
+    resetLedger();
+    const r = countedXm(['build', 'progress', 'next'], { before: 'unset XM_TRACE_HANDOFF' });
+    expect(r.nodes).toEqual(['x-build-cli.mjs', 'x-trace-cli.mjs']);
+    expect(r.exitCode).toBe(1);
+    expect(dispatcherEntry().note).toBe('build progress');
+    expect(dispatcherEntry().status).toBe('error');
+  });
+
+  test('a node wrapper that stays alive keeps the exit code and gets no signal', () => {
+    countedXm(['build', 'progress', 'next']);
+    resetLedger();
+    const r = countedXm(['build', 'progress', 'next'], { exec: '' });
+    expect(r.nodes).toEqual(['x-build-cli.mjs']);
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toBe('invalid or missing --plan run id\n');
+    expect(dispatcherEntry().status).toBe('error');
+  });
+
+  test('progress show stays unrecorded, and a damaged registry goes to register', () => {
+    countedXm(['build', 'progress', 'next']);
+    resetLedger();
+    expect(countedXm(['build', 'progress', 'show']).nodes).toEqual(['x-build-cli.mjs']);
+    expect(dispatcherEntry()).toBeNull();
+    const file = join(home, '.xm', 'projects.json');
+    writeFileSync(file, readFileSync(file, 'utf8').trimEnd().slice(0, -1));
+    expect(countedXm(['build', 'progress', 'show']).nodes).toEqual(['x-projects-cli.mjs', 'x-build-cli.mjs']);
+    expect(registered()).toBe(1);
   });
 });
 

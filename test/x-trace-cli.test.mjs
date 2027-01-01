@@ -172,6 +172,16 @@ describe('doctor --rebuild (AC3)', () => {
     expect(json.op).toBeUndefined();
   });
 
+  test('a rebuild flags a head that the repository no longer has, even when the ledger already holds it', () => {
+    const { dir } = makeRepo();
+    const gone = 'd'.repeat(40);
+    mkdirSync(join(dir, '.xm', 'traces'), { recursive: true });
+    writeFileSync(join(dir, '.xm', 'last.json'), JSON.stringify({ tools: { review: { head: gone } } }));
+    writeFileSync(join(dir, '.xm', 'traces', 'review-20260101-000000-abcd.jsonl'), JSON.stringify({ type: 'session_end', ts: '2026-01-01T00:00:00.000Z', git: { head: gone } }) + '\n');
+    expect(runCli(dir, ['doctor', '--rebuild']).stdout).toContain('Rebuilt last.json: 1 tool(s)');
+    expect(JSON.parse(readFileSync(join(dir, '.xm', 'last.json'), 'utf8')).tools.review.chain_broken).toBe(true);
+  });
+
   test('doctor (no --rebuild) validates and flags nothing on a clean ledger', () => {
     const { dir } = makeRepo();
     runCli(dir, ['record', 'ship', '--status', 'ok']);

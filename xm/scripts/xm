@@ -29,6 +29,18 @@ CMD="${1:-help}"
 # When invoked from a directory containing .xm/, ensure the project is in the
 # registry. Silent on already-registered. Skipped for management commands so
 # `xm project import` / `gc` / `--help` don't trigger themselves.
+# Succeeds when the registry already lists this directory, without the node process
+# that `register` needs: registering a known project changes nothing. It answers only
+# for the root of a main working tree. Any other case, such as a linked worktree, a
+# subdirectory, or a path that JSON escapes, fails here and goes to `register`.
+already_registered() {
+  local file="$HOME/.xm/projects.json" registry dir
+  [ -d ".xm" ] && [ -f ".git/HEAD" ] && [ -z "${GIT_DIR:-}${GIT_COMMON_DIR:-}" ] && [ -r "$file" ] || return 1
+  registry="$(<"$file")"
+  dir="$(pwd -P)"
+  [[ "$registry" == '{'*'"version": 1,'*"\"path\": \"$dir\""*'}' ]]
+}
+
 self_register() {
   # Best-effort only — must always return 0 so `set -e` does not kill the
   # whole script when called from a directory without .xm/.git.
@@ -39,6 +51,7 @@ self_register() {
     what-if:status|extreme:status) return 0 ;;
   esac
   [ -d ".xm" ] || [ -f ".git" ] || [ -d ".git" ] || return 0
+  already_registered && return 0
   local libPath
   libPath="$(plugin_lib xm lib 2>/dev/null)" || return 0
   [ -f "$libPath/x-projects-cli.mjs" ] || return 0
@@ -289,9 +302,11 @@ self_register "${1:-}"
 XM_TRACE_CMD="$CMD"
 XM_TRACE_SUB="${1:-}"
 XM_TRACE_SUB2="${2:-}"
+XM_TRACE_DONE=0
 _xm_trace_record() {
   local code=$?
   set +e
+  [ "$XM_TRACE_DONE" = "1" ] && exit "$code"
   # Excluded top-level commands: help/version/which/doctor/init/setup/update are
   # meta, trace/last/status are the ledger's own read views, dashboard daemonizes.
   # `init` is excluded as the global-install route only — its project route
@@ -514,6 +529,17 @@ case "$CMD" in
 
   build)
     LIB_PATH="$(plugin_lib build)"
+    # `progress` runs between all steps of a plan. It records its own activity and then
+    # sends USR1; without that signal the EXIT trap records as for any other command.
+    if [ "$XM_TRACE_SUB" = "progress" ] && [ "${XM_TRACE_DEBUG:-0}" != "1" ]; then
+      case "$XM_TRACE_SUB2" in
+        list|get|show) ;;
+        *)
+          trap 'XM_TRACE_DONE=1' USR1
+          XM_TRACE_HANDOFF="$(plugin_lib trace)" XM_TRACE_PID="$$" node "$LIB_PATH/x-build-cli.mjs" "$@"
+          exit ;;
+      esac
+    fi
     node "$LIB_PATH/x-build-cli.mjs" "$@"
     ;;
 
