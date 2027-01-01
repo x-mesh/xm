@@ -1,6 +1,7 @@
 ---
 name: what-if
 description: Pursue measurable goals for existing code with recorded verdicts. Use for major speedups (100배 빠르게), code reduction (코드 절반으로), isolated stress testing, property tests for past bugs, or checking an invariant over a finite domain.
+allowed-tools: Read(/${CLAUDE_SKILL_DIR}/**)
 ---
 
 # What if — Measured goals for existing code

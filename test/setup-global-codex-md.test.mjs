@@ -141,7 +141,7 @@ describe('routing templates', () => {
   // be routed or listed here, which forces the decision.
   const NOT_ROUTED = [
     'batch', 'build', 'dashboard', 'gate', 'handoff', 'handon', 'humanize', 'inbox', 'kit', 'land', 'later',
-    'extreme', 'local-fix', 'mutate', 'panel', 'plan', 'relay', 'remote', 'ship', 'sync', 'toss', 'trace', 'writing-muse', 'wt',
+    'local-fix', 'mutate', 'panel', 'plan', 'relay', 'remote', 'ship', 'sync', 'toss', 'trace', 'what-if', 'writing-muse', 'wt',
   ];
 
   test('every xm:<skill> the Codex template names exists in the bundle', () => {
