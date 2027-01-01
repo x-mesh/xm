@@ -39,10 +39,10 @@ import { renderAntigravityWithDiagnostics } from './transform/antigravity.mjs';
 import { renderOpencodeWithDiagnostics } from './transform/opencode.mjs';
 import { CODEX_AGENTS_MAX_BYTES } from './types.mjs';
 import { buildManifest, writeManifest, readManifest, verifyManifest, verifySelfChecksum, manifestPath, discoverManifests, readManifestIfExists } from './manifest.mjs';
-import { existsSync, readFileSync, readdirSync, lstatSync, unlinkSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, lstatSync, unlinkSync, rmdirSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { writeCodexMarketplaceEntry, removeCodexMarketplaceEntry, canonicalJson } from './codex-marketplace.mjs';
 import { createInterface } from 'node:readline/promises';
@@ -128,6 +128,18 @@ function isOwnedByAnotherTarget(target, scope, installRoot, absolutePath) {
     }
   }
   return false;
+}
+
+/**
+ * @param {string} filePath
+ * @param {string} installRoot  Never removed, and never walked past.
+ */
+function removeEmptyParents(filePath, installRoot) {
+  const root = resolve(installRoot);
+  for (let dir = dirname(filePath); dir.startsWith(root + sep); dir = dirname(dir)) {
+    if (!lstatSync(dir).isDirectory() || readdirSync(dir).length > 0) return;
+    rmdirSync(dir);
+  }
 }
 
 /**
@@ -1238,8 +1250,10 @@ export function run(argv) {
               continue;
             }
             const current = createHash('sha256').update(readFileSync(staleAbs)).digest('hex');
-            if (current === entry.sha256) unlinkSync(staleAbs);
-            else mergeWarnings += `WARN ${target} preserved modified stale file ${entry.relativePath}\n`;
+            if (current === entry.sha256) {
+              unlinkSync(staleAbs);
+              removeEmptyParents(staleAbs, previousManifest.installRoot);
+            } else mergeWarnings += `WARN ${target} preserved modified stale file ${entry.relativePath}\n`;
           } catch (err) {
             mergeWarnings += `WARN ${target} failed stale cleanup ${entry.relativePath}: ${/** @type {Error} */ (err).message}\n`;
           }

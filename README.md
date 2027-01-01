@@ -124,7 +124,7 @@ bash xm/scripts/install.sh
 curl -fsSL https://raw.githubusercontent.com/x-mesh/xm/main/xm/scripts/install.sh | bash
 ```
 
-The installer writes `~/.local/bin/xm` (override with `XM_BIN_DIR`; ensure it is on your `PATH`). On an existing installation it compares versions and asks before applying an available update; use `--yes` for unattended installs. When `claude` is on `PATH`, it installs missing marketplace plugins and updates installed ones after confirmation. When `codex` is on `PATH` (including Linux Codex-only hosts), it also generates the global Codex Skills/plugin manifest, runs `codex plugin add xm@personal`, and enables hooks. Start a new Codex thread after installation; run `/reload-plugins` in Claude Code.
+The installer writes `~/.local/bin/xm` (override with `XM_BIN_DIR`; ensure it is on your `PATH`). On an existing installation it compares versions and asks before applying an available update; use `--yes` for unattended installs. When `claude` is on `PATH`, it installs missing marketplace plugins and updates installed ones after confirmation. When `codex` is on `PATH` (including Linux Codex-only hosts), it also generates the global Codex Skills/plugin manifest, runs `codex plugin add xm@<marketplace>`, and enables hooks. The marketplace name comes from `~/.agents/plugins/marketplace.json`. If that file does not exist, the installer creates it with the name `personal`. Start a new Codex thread after installation; run `/reload-plugins` in Claude Code.
 
 #### Global hook install (`xm setup`)
 

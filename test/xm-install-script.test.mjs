@@ -165,6 +165,24 @@ describe('xm install.sh', () => {
     expect(cli.stdout).toContain(`xm ${VERSION}`);
   }, 30_000);
 
+  test('activates the Codex plugin under the name of an existing marketplace', () => {
+    const { home, calls, env } = fixture();
+    const marketplacePath = join(home, '.agents', 'plugins', 'marketplace.json');
+    mkdirSync(dirname(marketplacePath), { recursive: true });
+    writeFileSync(marketplacePath, JSON.stringify({
+      name: 'local',
+      plugins: [{ name: 'other', source: { source: 'local', path: './plugins/other' } }],
+    }));
+    const result = spawnSync('bash', [SCRIPT, '--yes'], { cwd: home, env, encoding: 'utf8', timeout: 60_000 });
+    if (result.status !== 0) throw new Error(`stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+
+    const log = readFileSync(calls, 'utf8');
+    expect(log).toContain('codex plugin add xm@local');
+    expect(log).not.toContain('xm@personal');
+    const marketplace = JSON.parse(readFileSync(marketplacePath, 'utf8'));
+    expect(marketplace.plugins.map((p) => p.name)).toEqual(['other', 'xm']);
+  }, 30_000);
+
   test('installed dispatcher prefers the explicit Codex bundle over a stale Claude cache', () => {
     const { home, env } = fixture();
     const result = spawnSync('bash', [SCRIPT, '--yes'], { cwd: home, env, encoding: 'utf8', timeout: 60_000 });
