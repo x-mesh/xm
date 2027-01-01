@@ -178,9 +178,12 @@ sync_file "x-build/lib/x-build/escape-ledger.mjs" "x-dashboard/lib/x-build/escap
 sync_file "x-build/lib/x-build/attention-rank.mjs" "x-dashboard/lib/x-build/attention-rank.mjs"
 
 # x-dashboard and x-panel write the same config.json as x-build, so they carry its lock.
+# x-memory locks its index with it.
 ensure_dir "x-panel/lib/x-build"
+ensure_dir "x-memory/lib/x-build"
 sync_file "x-build/lib/x-build/json-file.mjs" "x-dashboard/lib/x-build/json-file.mjs"
 sync_file "x-build/lib/x-build/json-file.mjs" "x-panel/lib/x-build/json-file.mjs"
+sync_file "x-build/lib/x-build/json-file.mjs" "x-memory/lib/x-build/json-file.mjs"
 
 echo ""
 echo "=== Syncing shared docs ==="
@@ -511,7 +514,8 @@ for pair in \
   "x-build/lib/x-build/escape-ledger.mjs:x-dashboard/lib/x-build/escape-ledger.mjs" \
   "x-build/lib/x-build/attention-rank.mjs:x-dashboard/lib/x-build/attention-rank.mjs" \
   "x-build/lib/x-build/json-file.mjs:x-dashboard/lib/x-build/json-file.mjs" \
-  "x-build/lib/x-build/json-file.mjs:x-panel/lib/x-build/json-file.mjs"; do
+  "x-build/lib/x-build/json-file.mjs:x-panel/lib/x-build/json-file.mjs" \
+  "x-build/lib/x-build/json-file.mjs:x-memory/lib/x-build/json-file.mjs"; do
   src="${pair%%:*}"; dst="${pair##*:}"
   if ! diff -q "$src" "$dst" > /dev/null 2>&1; then
     echo "  DIVERGED: $dst"

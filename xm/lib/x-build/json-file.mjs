@@ -1,7 +1,7 @@
 /**
  * json-file.mjs — the lock and the atomic write behind every JSON file that
- * several xm processes update. Node built-ins only: x-dashboard and x-panel ship
- * without x-build and carry a copy of this file (scripts/sync-bundle.sh).
+ * several xm processes update. Node built-ins only: x-dashboard, x-panel, and x-memory
+ * ship without x-build and carry a copy of this file (scripts/sync-bundle.sh).
  */
 
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';

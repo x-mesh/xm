@@ -64,31 +64,38 @@ const traceSessionId = createSessionId('x-memory');
 sessionStart(traceSessionId, 'x-memory', { command: args[0] || 'help' });
 const traceStartTime = Date.now();
 
-switch (cmd) {
-  case 'save':    cmdSave(args); break;
-  case 'show':    cmdShow(args); break;
-  case 'list':    cmdList(args); break;
-  case 'forget':  cmdForget(args); break;
-  case 'recall':  cmdRecall(args); break;
-  case 'inject':  cmdInject(); break;
-  case 'export':  cmdExport(args); break;
-  case 'import':  cmdImport(args); break;
-  case 'stats':   cmdStats(); break;
-  case 'help':
-  case '--help':
-  case '-h':
-    printHelp();
-    break;
-  default:
-    if (!cmd) {
+let status = 'success';
+try {
+  switch (cmd) {
+    case 'save':    cmdSave(args); break;
+    case 'show':    cmdShow(args); break;
+    case 'list':    cmdList(args); break;
+    case 'forget':  cmdForget(args); break;
+    case 'recall':  cmdRecall(args); break;
+    case 'inject':  cmdInject(); break;
+    case 'export':  cmdExport(args); break;
+    case 'import':  cmdImport(args); break;
+    case 'stats':   cmdStats(); break;
+    case 'help':
+    case '--help':
+    case '-h':
       printHelp();
-    } else {
-      console.error(`❌ Unknown command: "${cmd}". Run: x-memory help`);
-      process.exit(1);
-    }
+      break;
+    default:
+      if (!cmd) {
+        printHelp();
+      } else {
+        console.error(`❌ Unknown command: "${cmd}". Run: x-memory help`);
+        process.exit(1);
+      }
+  }
+} catch (error) {
+  console.error(`❌ ${error.message}`);
+  status = 'error';
+  process.exitCode = 1;
 }
 
-sessionEnd(traceSessionId, { totalDurationMs: Date.now() - traceStartTime, status: 'success' });
+sessionEnd(traceSessionId, { totalDurationMs: Date.now() - traceStartTime, status });
 
 // ── Help ─────────────────────────────────────────────────────────────
 
