@@ -40,6 +40,21 @@ export function resolveTraceDir() {
   return join(resolveXmDir(), TRACE_DIR_NAME);
 }
 
+function gitLine(dir, args) {
+  try {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    if (r.error || r.status !== 0) return null;
+    return r.stdout.trim();
+  } catch {
+    return null;
+  }
+}
+
+/** HEAD alone, without the branch and working-tree calls of gitSnapshot. Null outside a repository. */
+export function gitHead(dir = process.cwd()) {
+  return gitLine(dir, ['rev-parse', 'HEAD']) || null;
+}
+
 /**
  * Snapshot the git state of `dir` → { head, branch, dirty }.
  * Never throws (FM1): missing git / bare repo / detached HEAD / any failure
@@ -48,16 +63,8 @@ export function resolveTraceDir() {
  * bare repo where status fails but rev-parse works) still records what it can.
  */
 export function gitSnapshot(dir = process.cwd()) {
-  const run = (args) => {
-    try {
-      const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-      if (r.error || r.status !== 0) return null;
-      return r.stdout.trim();
-    } catch {
-      return null;
-    }
-  };
-  const head = run(['rev-parse', 'HEAD']) || null;
+  const run = (args) => gitLine(dir, args);
+  const head = gitHead(dir);
   let branch = run(['rev-parse', '--abbrev-ref', 'HEAD']);
   if (!branch || branch === 'HEAD') branch = null; // detached HEAD or failure → no branch name
   const porcelain = run(['status', '--porcelain']);

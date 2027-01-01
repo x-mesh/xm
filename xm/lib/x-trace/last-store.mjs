@@ -194,7 +194,8 @@ export function lastWrite(tool, entry = {}) {
     if (entry.session_id) record.session_id = entry.session_id;
 
     // FM6: flag a broken chain only when we can prove `base` is unreachable.
-    if (base) {
+    // A commit is its own ancestor, so an unmoved HEAD needs no git call.
+    if (base && base !== record.head) {
       const broken = chainBroken(process.cwd(), base);
       if (broken === true) record.chain_broken = true;
     }

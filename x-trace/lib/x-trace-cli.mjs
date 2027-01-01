@@ -35,7 +35,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, existsSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gitSnapshot, resolveTraceDir } from './x-trace/trace-writer.mjs';
+import { gitHead, resolveTraceDir } from './x-trace/trace-writer.mjs';
 import { lastRead, lastWrite } from './x-trace/last-store.mjs';
 import { createReplay, promoteReplayToEval } from './x-trace/replay.mjs';
 import { driftReport, appendSnapshot, formatDriftReport, readJsonl, AXES, DEFAULT_WINDOW, DEFAULT_BASELINE, DEFAULT_MIN_SAMPLES } from './x-trace/drift.mjs';
@@ -167,7 +167,7 @@ function cmdRecord(pos, opts) {
       `[x-trace] warning: "${tool}" is not a known tool (${[...KNOWN_TOOLS].join(', ')}) — recording anyway.\n`,
     );
   }
-  const head = gitSnapshot().head; // HEAD at record time; null outside a git repo
+  const head = gitHead(); // HEAD at record time; null outside a git repo
   const ref = opts.ref ?? head;
   if (!ref) {
     process.stderr.write('[x-trace] warning: no --ref given and no git HEAD found — recording with null ref.\n');
