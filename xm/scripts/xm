@@ -536,7 +536,7 @@ case "$CMD" in
         list|get|show) ;;
         *)
           trap 'XM_TRACE_DONE=1' USR1
-          XM_TRACE_HANDOFF="$(plugin_lib trace)" node "$LIB_PATH/x-build-cli.mjs" "$@"
+          XM_TRACE_HANDOFF="$(plugin_lib trace)" XM_TRACE_PID="$$" node "$LIB_PATH/x-build-cli.mjs" "$@"
           exit ;;
       esac
     fi
