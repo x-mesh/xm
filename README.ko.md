@@ -270,7 +270,7 @@ xm install --list-installed # 설치된 manifest 목록을 JSON으로 출력
 1. 관련 코드, contract, 기존 동작과 테스트를 조사합니다
 2. 요청한 방법의 타당성을 검토한 뒤 direct 실행 또는 x-plan Standard를 선택합니다
 3. planned 경로라면 근거 있는 PlanEnvelope를 만들고 필요할 때 계획 승인을 받습니다
-4. 순차 native 실행을 기본으로 하며 변경 위험에 직접 관련된 검증만 수행합니다
+4. plan이 `execution.lanes`를 설정하면 worktree에서 병렬로, 그 밖에는 순차 실행을 기본으로 native agent를 실행하며 변경 위험에 직접 관련된 검증만 수행합니다
 
 실행 없이 계획만 필요하면 x-plan을 직접 사용하세요:
 ```bash
@@ -345,7 +345,7 @@ xm은 그 질문들을 에이전트 프롬프트에 그대로 심어 둡니다. 
 | 코드 리뷰 | 확신 없으면 낮추기 — 과잉 보고는 신뢰를 깎음 | x-review |
 | 프로젝트 계획 | 안 만들 것부터 정하기 — 제외로 스코프 정의 | x-plan |
 | 프로젝트 계획 | 요청한 방법도 가설로 보고 가장 단순한 적정 경로 선택 | x-plan |
-| 계획 실행 | 순차 실행 기본, 변경이 만들 수 있는 위험만 검증 | x-build |
+| 계획 실행 | lane plan은 병렬, 그 밖은 순차 실행 기본, 변경이 만들 수 있는 위험만 검증 | x-build |
 | 문제 해결 | 가설 전에 상태 진단 — 뭐가 잘못됐는지가 아니라, 뭐가 일어나고 있는지 | x-solver |
 | 문제 해결 | 정상 상태에 앵커 — baseline 없으면 찾기부터 | x-solver |
 | 문제 해결 | 복합 신호 — 로그 한 줄로 결론 내지 않음 | x-solver |
@@ -473,9 +473,9 @@ Quick은 결정적 스캐폴드만 만들고 끝냅니다. Standard는 저장소
 
 ### x-build
 
-x-build는 x-plan을 감싸는 lean 실행 workflow입니다. 저장소 근거를 조사하고 계획은 x-plan에만 맡긴 뒤, 순차 native 실행을 기본으로 하며 변경 위험을 직접 확인하는 검증만 고릅니다.
+x-build는 x-plan을 감싸는 lean 실행 workflow입니다. 저장소 근거를 조사하고 계획은 x-plan에만 맡긴 뒤, native agent로 실행하며 변경 위험을 직접 확인하는 검증만 고릅니다.
 
-계획이 두 task 사이의 인터페이스를 확정했다면 그 dependency를 `contract_deps`에 적고 두 task를 같은 step에 둘 수 있습니다. x-build는 그 두 task를 함께 시작합니다. 둘 다 끝난 뒤에 검증하며, dependency 쪽을 먼저 검증합니다.
+계획이 두 task 사이의 인터페이스를 확정했다면 그 dependency를 `contract_deps`에 적을 수 있습니다. x-build는 그 두 task를 함께 시작하고, dependency 쪽을 먼저 검증합니다.
 
 기본은 항상 계획을 세우는 방식이 아니라 adaptive입니다. 범위가 작고 파일이 독립적이며 위험도가 낮은 작업은 direct route로 가되, failure mode를 결정적으로 검증할 gate가 이미 있을 때만 그렇습니다. 공유 상태를 건드리거나 위험도가 높거나 관측이 어려운 작업은 planned route로 갑니다. 설정된 planner model로 x-plan Standard를 돌리고, 계획이 성공하면 설정된 executor model에 실행을 넘깁니다. Plan artifact가 없거나 실행할 수 없으면 Execute 전에 멈춥니다.
 
@@ -519,7 +519,11 @@ xm build progress show --plan <run-id>
 
 `verify`는 `start` 이후 expected file 중 하나 이상이 바뀌었고 실행한 명령이 모두 0으로 끝날 때만 task를 체크합니다. `verify_commands`가 있는 task는 그 명령을 실행하고, plan의 `validation.commands`는 마지막으로 남은 task를 검증할 때 함께 실행합니다. `verify_commands`가 없는 task는 plan의 `validation.commands`를 실행합니다. 다른 task가 아직 남아 있는데 이 명령이 실패하면 `verify`는 종료 코드 0으로 끝나고 task를 보류(deferred)로 기록합니다. 보류된 task에 의존하는 task도 보류됩니다. 보류된 task는 체크되지 않습니다. plan의 `validation.commands`가 통과하고, 자기 명령이 다시 통과하고, expected file 중 하나 이상이 `start` 시점과 여전히 다를 때 체크됩니다. 이 조건 중 하나라도 맞지 않으면 task는 보류로 남고, `verify`가 `still_deferred`에 이유와 함께 표시합니다. 명령마다 120초 제한이 있으며, plan의 `execution.command_timeout_seconds`로 바꿀 수 있습니다. 그 밖의 경우에 `verify`를 호출한 task의 명령이 실패하면 종료 코드 2로 끝나고 그 task에 대해 아무것도 기록하지 않습니다. 상태는 `.xm/plan/<run-id>/progress.json`에 저장되고, 같은 디렉터리의 `tasks.md`가 이를 체크 목록으로 보여 줍니다. 두 파일은 직접 고치지 마세요.
 
-plan이 `execution.lanes: true`를 설정하면 task가 둘 이상인 step의 task마다 별도의 git worktree(lane)에서 실행합니다. lane은 `HEAD`에서 갈라지므로 앞 step의 작업을 먼저 커밋하세요. `start`가 lane 경로를 알려 주고, `verify`는 lane 안에서 그 task의 `verify_commands`를 실행합니다. 그다음 `xm build progress merge --plan <run-id> --task <id>`를 task 하나씩 실행합니다. `merge`는 task의 `expected_files` 밖의 파일을 바꾼 lane을 거부합니다. lane을 커밋하고 현재 브랜치에 병합한 뒤 그 task의 `verify_commands`를 다시 실행합니다. 병합이 충돌하거나 명령이 실패하면 `merge`는 병합을 취소하고 종료 코드 2로 끝나며, 다른 lane은 계속 병합할 수 있습니다.
+plan이 `execution.lanes: true`를 설정하면 task를 병렬로 실행합니다. `xm build progress next --plan <run-id>`는 지금 시작할 수 있는 task를 알려 줍니다. 의존하는 task가 모두 검증되었거나 보류 상태이고, 같은 파일을 쓰는 앞선 task가 모두 끝났으면 시작할 수 있습니다. 앞 step의 나머지 task는 기다리지 않습니다. `contract_deps`에 적은 의존 task와는 동시에 시작할 수 있습니다.
+
+다른 task와 동시에 실행될 수 있는 task는 별도의 git worktree(lane)에서 실행하고, 항상 혼자 실행되는 task는 루트에서 실행합니다. lane은 `HEAD`에서 갈라지므로 루트에서 한 작업은 새 파일까지 포함해 lane을 시작하기 전에 커밋하세요. `start`는 이 작업이 커밋되지 않았으면 lane을 시작하지 않고, 아직 다른 task를 기다려야 해서 `next`에 나오지 않는 task도 시작하지 않습니다. `start`가 lane 경로를 알려 주고, `verify`는 lane 안에서 그 task의 `verify_commands`를 실행합니다. `verify`는 task의 `expected_files` 밖의 파일을 바꾼 lane을 거부하고, 현재 루트를 lane에 병합합니다. `contract_deps`가 있는 task는 의존 task가 검증되거나 보류되기 전에는 거부합니다.
+
+`xm build progress merge --plan <run-id> --task <id>`를 task 하나씩 실행한 뒤 `next`를 다시 실행합니다. `merge`는 task의 `expected_files` 밖의 파일을 바꾼 lane을 거부합니다. lane을 커밋하고 현재 브랜치에 병합한 뒤 그 task의 `verify_commands`를 다시 실행합니다. 병합한 git 트리가 `verify`에서 검사한 트리와 파일 모드와 심볼릭 링크까지 같으면 다시 실행하지 않습니다. 루트에 추적되지 않은 파일이 있으면 다시 실행합니다. 무시된 파일은 비교하지 않습니다. 병합이 충돌하거나 명령이 실패하면 `merge`는 병합을 취소하고 종료 코드 2로 끝나며, 다른 lane은 계속 병합할 수 있습니다.
 
 `xm build plan`은 같은 x-plan entry point로 위임하며 deprecated입니다. 기존 PRD·task·phase planner는 명시적 호환 경로 `xm build legacy-plan`으로만 남아 있습니다.
 
@@ -1536,7 +1540,7 @@ xm inbox remote-status <toss-id> --pins-file <path>   # 어느 머신에서든 �
 **예시: 결제 API 만들기**
 1. `x-probe`가 요청한 결제 흐름의 전제와 필요성을 검토합니다.
 2. `x-plan`이 저장소를 조사하고 실행 가능한 PlanEnvelope 하나를 만듭니다.
-3. `x-build`가 승인된 계획을 native agent로 실행하며 순차 실행을 기본으로 합니다.
+3. `x-build`가 승인된 계획을 native agent로 실행합니다. plan이 `execution.lanes`를 설정하면 worktree에서 병렬로, 그 밖에는 순차 실행을 기본으로 합니다.
 4. 확인된 위험을 직접 관측하는 검증만 실행하고, diff 위험이 있을 때 `x-review`를 사용합니다.
 5. 실패하면 `x-solver`가 정상 baseline부터 진단하고 `x-humble`이 재사용할 레슨을 저장합니다.
 
@@ -1548,7 +1552,7 @@ x-probe → 전제 검증
      ↓
 x-plan → 저장소 근거 + PlanEnvelope
      ↓
-x-build → native 실행 (순차 기본)
+x-build → native 실행 (lane 병렬 또는 순차 기본)
      ↓
 명시된 위험에 맞는 test/lint/build/review 선택
      ↓
@@ -1626,7 +1630,7 @@ x-build Skill → native agent → 선택 검증
 ```
 
 - **x-plan**: 유일한 planning engine. 읽기 쉬운 계획과 검증된 PlanEnvelope를 `.xm/plan/`에 저장합니다.
-- **x-build Skill**: 기본 실행 workflow. native agent, 순차 실행, 구체적 위험에 맞춘 검증을 사용합니다.
+- **x-build Skill**: 기본 실행 workflow. native agent, plan이 허용하는 lane 병렬 실행, 구체적 위험에 맞춘 검증을 사용합니다.
 - **x-build CLI**: 명시적인 phase/task/worktree 명령을 위한 호환 표면. 해당 명령은 `.xm/build/`에 상태를 저장합니다.
 - **영속 서버**: Bun HTTP 서버가 CLI 호출을 캐시하여 반복 응답 가속. 요청별 격리에 AsyncLocalStorage 사용.
 - **번들 동기화**: `scripts/sync-bundle.sh`가 standalone ↔ bundle 파일 동기화를 강제.

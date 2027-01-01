@@ -77,7 +77,7 @@ describe('x-build simple default workflow', () => {
     expect(buildSkill).toContain('순차 실행이 기본입니다');
     expect(buildSkill).toContain('lifecycle quality gate를 만들거나 호출하지 않습니다');
     expect(planSkill).toContain('Do not list test, lint, build, and review as a fixed checklist');
-    expect(planSkill).toContain('Plan sequential execution by default');
+    expect(planSkill).toContain('Without lanes, plan sequential execution by default');
     expect(taskSource).toContain('Sequential execution is the default');
     expect(taskSource).toContain('Do not run test, lint, build, and review as a fixed checklist');
   });
