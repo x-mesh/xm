@@ -38,11 +38,18 @@ export async function inCheckout(commit, use) {
   }
 }
 
-/** Applies a patch that breaks the implementation. A patch that breaks the check itself would prove nothing. */
-export function applyBroken(patch, dir, checkFiles) {
+/**
+ * Applies a patch that breaks the implementation. A patch that breaks the check
+ * itself would prove nothing. The check paths are matched against a patched
+ * index from the caller's own directory, so a file that the patch adds counts
+ * and each path means what it means to the caller. Needs HEAD at the commit of `dir`.
+ */
+export function applyBroken(patch, dir, checkPaths) {
   const path = resolve(patch);
-  const touched = git(['apply', '--numstat', '-z', path], dir).split('\0').filter(Boolean).map((entry) => entry.split('\t')[2]);
-  const edited = touched.find((name) => checkFiles.has(name));
+  const index = { GIT_INDEX_FILE: join(dir, '..', 'index') };
+  git(['read-tree', 'HEAD'], undefined, index);
+  git(['apply', '--cached', path], topLevel(), index);
+  const [edited] = git(['diff', '--cached', '--name-only', '--no-renames', '--no-relative', '-z', 'HEAD', '--', ...checkPaths], undefined, index).split('\0');
   if (edited) throw new Error(`${patch} edits the checker ${edited}; break the implementation instead`);
   git(['apply', path], dir);
 }
@@ -76,6 +83,7 @@ async function tryBreak(run, flags, { timeout }) {
 }
 
 async function runPairs({ stress, control: controlCommand, expect, runs }, timeout, { stopAtHit = false } = {}) {
+  let completed = 0;
   let hits = 0;
   let otherFailures = 0;
   let controlFailures = 0;
@@ -89,6 +97,7 @@ async function runPairs({ stress, control: controlCommand, expect, runs }, timeo
       break;
     }
     const stressed = await runShell(stress, timeout, top);
+    completed++;
     if (stressed.ok) continue;
     if (!stressed.stopped && printed(expect, stressed, stress, top)) {
       hits++;
@@ -97,7 +106,7 @@ async function runPairs({ stress, control: controlCommand, expect, runs }, timeo
       otherFailures++;
     }
   }
-  return { stress, control: controlCommand, expect, runs, hits, other_failures: otherFailures, control_failures: controlFailures, timeout_ms: timeout, sample };
+  return { stress, control: controlCommand, expect, runs, completed, hits, other_failures: otherFailures, control_failures: controlFailures, timeout_ms: timeout, sample };
 }
 
 function judgeRecheck({ hits, runs, other_failures: otherFailures, control_failures: controlFailures }) {
@@ -108,21 +117,30 @@ function judgeRecheck({ hits, runs, other_failures: otherFailures, control_failu
 }
 
 /**
- * Runs the recorded commands of each reproduced claim on the current commit.
- * The recorded number of runs is enough: a claim has at least MIN_HITS hits in
- * n runs, and an unchanged defect then stays hidden in (1 - 3/n)^n < 5% of cases.
+ * scripts/sim-extreme-verdict.mjs: with this many runs, an unchanged defect stays
+ * hidden in about 5% of cases or fewer. A few hits can overstate the real rate,
+ * so a claim with few hits needs more runs than it was recorded with.
  */
+export const recheckRuns = ({ runs, hits }) => Math.max(runs, Math.ceil((5.2 * runs) / hits));
+
+/** Runs the recorded commands of each reproduced claim on the current commit. */
 export async function recheck(args) {
   const flags = parseArgs(args, ['id', 'claim', 'json']);
   const run = load(flags.id, ['break']);
   const head = cleanHead();
-  const latest = new Map(run.claims.map((claim, index) => [claim.claim, { claim, index }]).filter(([name, { claim }]) => claim.verdict === 'reproduced' && (!flags.claim || name === flags.claim)));
+  // The same text can stand for different commands, and each of them showed a defect.
+  const latest = new Map();
+  for (const [index, claim] of run.claims.entries()) {
+    if (claim.verdict !== 'reproduced' || (flags.claim && claim.claim !== flags.claim)) continue;
+    const { stress, control, expect } = claim.evidence;
+    latest.set(JSON.stringify([claim.claim, stress, control, expect]), { claim, index });
+  }
   if (!latest.size) throw new Error(`no reproduced claim ${flags.claim ? `"${flags.claim}" ` : ''}in this run`);
   if ([...latest.values()].some(({ claim }) => claim.commit === head)) throw new Error('HEAD is the commit that the claim was reproduced on; commit the fix first');
   const rechecked = [];
   let stored = run;
   for (const { claim, index } of latest.values()) {
-    const { runs, hits, other_failures, control_failures, sample } = await runPairs(claim.evidence, claim.evidence.timeout_ms ?? DEFAULT_TIMEOUT_MS, { stopAtHit: true });
+    const { completed: runs, hits, other_failures, control_failures, sample } = await runPairs({ ...claim.evidence, runs: recheckRuns(claim.evidence) }, claim.evidence.timeout_ms ?? DEFAULT_TIMEOUT_MS, { stopAtHit: true });
     const changed = changedSince(head);
     if (changed) throw new Error(`the result is not valid: ${changed}`);
     const result = { commit: head, ...judgeRecheck({ hits, runs, other_failures, control_failures }), runs, hits, other_failures, control_failures, sample };
@@ -182,8 +200,7 @@ async function tryProof(run, flags, { head, timeout }) {
   const evidence = { cmd: flags.cmd, checker: flags.checker, domain, broken: flags.broken };
   const result = (verdict, reason, extra) => ({ claim: flags.claim, verdict, reason, evidence: { ...evidence, ...extra } });
   const top = topLevel();
-  const checkerFiles = new Set(git(['ls-files', '-z', '--full-name', '--', ...flags.checker]).split('\0').filter(Boolean));
-  if (!checkerFiles.size) throw new Error('--checker matches no committed file');
+  if (!git(['ls-files', '--', ...flags.checker]).trim()) throw new Error('--checker matches no committed file');
 
   const first = await runShell(flags.cmd, timeout, top);
   const report = parseReport(first.output);
@@ -200,7 +217,7 @@ async function tryProof(run, flags, { head, timeout }) {
 
   for (const patch of flags.broken) {
     const caught = await inCheckout(head, async (dir) => {
-      applyBroken(patch, dir, checkerFiles);
+      applyBroken(patch, dir, flags.checker);
       const broken = parseReport((await runShell(flags.cmd, timeout, dir)).output);
       return broken !== null && broken.counterexample !== null;
     });
@@ -241,9 +258,12 @@ export async function tryClaim(args) {
 export function summarizeEvidence(run) {
   const verdicts = {};
   const rechecks = {};
+  const head = run.claims.some((claim) => claim.recheck) ? git(['rev-parse', 'HEAD']).trim() : null;
   for (const claim of run.claims) {
     verdicts[claim.verdict] = (verdicts[claim.verdict] ?? 0) + 1;
-    if (claim.recheck) rechecks[claim.recheck.verdict] = (rechecks[claim.recheck.verdict] ?? 0) + 1;
+    if (!claim.recheck) continue;
+    const state = claim.recheck.commit === head ? claim.recheck.verdict : 'outdated';
+    rechecks[state] = (rechecks[state] ?? 0) + 1;
   }
   const summary = { id: run.id, mode: run.mode, target: run.target, claims: run.claims.length, verdicts, ...(Object.keys(rechecks).length ? { rechecks } : {}) };
   if (run.mode !== 'bugs') return summary;

@@ -60,8 +60,8 @@ export function positiveInteger(raw, fallback, name) {
   return value;
 }
 
-export function git(args, cwd) {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: MAX_OUTPUT_BYTES });
+export function git(args, cwd, env) {
+  const result = spawnSync('git', args, { cwd, env: { ...process.env, ...env }, encoding: 'utf8', maxBuffer: MAX_OUTPUT_BYTES });
   if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${(result.stderr || result.error?.message || '').trim()}`);
   return result.stdout;
 }
