@@ -4,7 +4,7 @@
  * broken harness and a real finding both look like a failing command.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -40,16 +40,16 @@ export async function inCheckout(commit, use) {
 
 /**
  * Applies a patch that breaks the implementation. A patch that breaks the check
- * itself would prove nothing. Git matches the check paths against the patched
- * index, so a file that the patch adds under one of them counts too.
+ * itself would prove nothing. The check paths are matched against a patched
+ * index from the caller's own directory, so a file that the patch adds counts
+ * and each path means what it means to the caller. Needs HEAD at the commit of `dir`.
  */
 export function applyBroken(patch, dir, checkPaths) {
   const path = resolve(patch);
-  const here = join(dir, git(['rev-parse', '--show-prefix']).trim());
-  mkdirSync(here, { recursive: true });
-  git(['apply', '--cached', path], dir);
-  const [edited] = git(['diff', '--cached', '--name-only', '--no-renames', '-z', 'HEAD', '--', ...checkPaths], here).split('\0');
-  git(['reset', '--quiet'], dir);
+  const index = { GIT_INDEX_FILE: join(dir, '..', 'index') };
+  git(['read-tree', 'HEAD'], undefined, index);
+  git(['apply', '--cached', path], topLevel(), index);
+  const [edited] = git(['diff', '--cached', '--name-only', '--no-renames', '--no-relative', '-z', 'HEAD', '--', ...checkPaths], undefined, index).split('\0');
   if (edited) throw new Error(`${patch} edits the checker ${edited}; break the implementation instead`);
   git(['apply', path], dir);
 }
@@ -117,10 +117,13 @@ function judgeRecheck({ hits, runs, other_failures: otherFailures, control_failu
 }
 
 /**
- * Runs the recorded commands of each reproduced claim on the current commit.
- * The recorded number of runs is enough: a claim has at least MIN_HITS hits in
- * n runs, and an unchanged defect then stays hidden in (1 - 3/n)^n < 5% of cases.
+ * scripts/sim-extreme-verdict.mjs: with this many runs, an unchanged defect stays
+ * hidden in about 5% of cases or fewer. A few hits can overstate the real rate,
+ * so a claim with few hits needs more runs than it was recorded with.
  */
+export const recheckRuns = ({ runs, hits }) => Math.max(runs, Math.ceil((5.2 * runs) / hits));
+
+/** Runs the recorded commands of each reproduced claim on the current commit. */
 export async function recheck(args) {
   const flags = parseArgs(args, ['id', 'claim', 'json']);
   const run = load(flags.id, ['break']);
@@ -137,7 +140,7 @@ export async function recheck(args) {
   const rechecked = [];
   let stored = run;
   for (const { claim, index } of latest.values()) {
-    const { completed: runs, hits, other_failures, control_failures, sample } = await runPairs(claim.evidence, claim.evidence.timeout_ms ?? DEFAULT_TIMEOUT_MS, { stopAtHit: true });
+    const { completed: runs, hits, other_failures, control_failures, sample } = await runPairs({ ...claim.evidence, runs: recheckRuns(claim.evidence) }, claim.evidence.timeout_ms ?? DEFAULT_TIMEOUT_MS, { stopAtHit: true });
     const changed = changedSince(head);
     if (changed) throw new Error(`the result is not valid: ${changed}`);
     const result = { commit: head, ...judgeRecheck({ hits, runs, other_failures, control_failures }), runs, hits, other_failures, control_failures, sample };

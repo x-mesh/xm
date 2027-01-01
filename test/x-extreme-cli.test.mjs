@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { judge, parseGoal, parseReduction, summarize } from '../xm/lib/x-extreme-cli.mjs';
 import { tokensIn } from '../xm/lib/x-extreme/count.mjs';
 import { newId } from '../xm/lib/x-extreme/core.mjs';
-import { judgeBreak, parseReport } from '../xm/lib/x-extreme/evidence.mjs';
+import { judgeBreak, parseReport, recheckRuns } from '../xm/lib/x-extreme/evidence.mjs';
 
 const CLI = join(import.meta.dir, '..', 'xm', 'lib', 'x-extreme-cli.mjs');
 const roots = [];
@@ -230,20 +230,29 @@ describe('audit --broken', () => {
     expect(result.json.audit_result.error).toContain(`passes on the broken version ${missed}`);
   }, 20_000);
 
-  test('refuses a patch that adds a file under a protected directory, also from a subdirectory', () => {
-    mkdirSync(join(repo, 'sub', 'guard'), { recursive: true });
-    commit({ 'sub/guard/a.txt': 'a\n' });
-    const inSub = (...args) => spawnSync('node', [CLI, ...args, '--json'], { cwd: join(repo, 'sub'), encoding: 'utf8' });
-    expect(inSub('init', '--target', 'w', '--goal', '2x', '--measure', 'true', '--check', 'true ', '--protect', 'guard', '--runs', '1').status).toBe(0);
-    writeFileSync(join(repo, 'sub', 'guard', 'stop'), 'x\n');
-    git('add', '-N', 'sub/guard/stop');
-    writeFileSync(join(repo, '.xm', 'broken.patch'), git('diff') + '\n');
-    git('rm', '-qf', '--cached', 'sub/guard/stop');
-    rmSync(join(repo, 'sub', 'guard', 'stop'));
-    const result = inSub('audit', '--cmd', 'test ! -e guard/stop && test ! -e sub/guard/stop', '--broken', join(repo, '.xm', 'broken.patch'));
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('edits the checker sub/guard/stop');
-  }, 20_000);
+  for (const [name, protect] of [['a relative path', () => 'guard'], ['an absolute path', () => join(repo, ' sub', 'guard')]]) {
+    test(`refuses a patch that adds a file under a protected directory, named by ${name} from a subdirectory`, () => {
+      const sub = join(repo, ' sub');
+      mkdirSync(join(sub, 'guard'), { recursive: true });
+      commit({ ' sub/guard/a.txt': 'a\n' });
+      const inSub = (...args) => spawnSync('node', [CLI, ...args, '--json'], { cwd: sub, encoding: 'utf8' });
+      const patchOf = (file) => {
+        writeFileSync(join(repo, file), 'x\n');
+        git('add', '-N', file);
+        writeFileSync(join(repo, '.xm', 'broken.patch'), git('diff') + '\n');
+        git('rm', '-qf', '--cached', file);
+        rmSync(join(repo, file));
+        return join(repo, '.xm', 'broken.patch');
+      };
+      const started = inSub('init', '--target', 'w', '--goal', '2x', '--measure', 'true', '--check', 'true ', '--protect', protect(), '--runs', '1');
+      expect(started.status, started.stderr).toBe(0);
+      const refused = inSub('audit', '--cmd', 'exit 0', '--broken', patchOf(' sub/guard/stop'));
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain('edits the checker  sub/guard/stop');
+      const allowed = inSub('audit', '--cmd', 'test ! -e " sub/other"', '--broken', patchOf(' sub/other'));
+      expect(allowed.status, allowed.stderr + allowed.stdout).toBe(0);
+    }, 20_000);
+  }
 
   test('an audit that cannot run in a clean checkout does not count as one that saw the defect', () => {
     init('--runs', '1');
@@ -398,9 +407,15 @@ describe('recheck', () => {
     expect(xme('recheck', '--claim', 'b')).toMatchObject({ code: 0, json: { rechecks: { fixed: 1, outdated: 1 } } });
     expect(spawnSync('node', [CLI, 'status'], { cwd: repo, encoding: 'utf8' }).stdout).toContain('2 reproduced, 1 unconfirmed; rechecked: 1 outdated, 1 fixed');
     const history = xme('status').json.history;
-    expect(history[1].recheck).toMatchObject({ verdict: 'fixed', commit: git('rev-parse', 'HEAD'), runs: 3, hits: 0 });
+    expect(history[1].recheck).toMatchObject({ verdict: 'fixed', commit: git('rev-parse', 'HEAD'), runs: 6, hits: 0 });
     expect(history[1].verdict).toBe('reproduced');
   }, 20_000);
+
+  test('a rare symptom gets more runs than it was recorded with', () => {
+    expect(recheckRuns({ runs: 100, hits: 3 })).toBe(174);
+    expect(recheckRuns({ runs: 10, hits: 3 })).toBe(18);
+    expect(recheckRuns({ runs: 10, hits: 10 })).toBe(10);
+  });
 
   test('claims with the same text and other commands are all run again, and early stops report the real count', () => {
     setup();
@@ -411,7 +426,7 @@ describe('recheck', () => {
     commit({ 'b.txt': 'kept\n' }, 'fix b only');
     const result = xme('recheck');
     expect(result.code).toBe(3);
-    expect(result.json.rechecked.map(({ verdict, runs }) => [verdict, runs])).toEqual([['still_failing', 1], ['fixed', 3]]);
+    expect(result.json.rechecked.map(({ verdict, runs }) => [verdict, runs])).toEqual([['still_failing', 1], ['fixed', 6]]);
   }, 20_000);
 
   test('a verdict from another commit is not counted as the current state', () => {

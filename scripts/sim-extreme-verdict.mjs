@@ -6,7 +6,7 @@
  * right-skewed, because background load only ever slows a run down.
  */
 import { judge } from '../xm/lib/x-extreme-cli.mjs';
-import { judgeBreak } from '../xm/lib/x-extreme/evidence.mjs';
+import { judgeBreak, recheckRuns } from '../xm/lib/x-extreme/evidence.mjs';
 
 let seed = 42;
 const random = () => {
@@ -51,3 +51,22 @@ for (const runs of [3, 10, 30, 100]) {
   breakRows.push({ runs, falseReproduced: percent(Math.max(...flaky)), 'real 10%': percent(reproduced(runs, 0.1, 0)), 'real 30%': percent(reproduced(runs, 0.3, 0)), 'real 50%': percent(reproduced(runs, 0.5, 0)), 'real 100%': percent(reproduced(runs, 1, 0)) });
 }
 console.table(breakRows);
+
+/**
+ * The recheck rule. hidden: a claim was accepted with these hits, the defect is
+ * unchanged, and no recheck run shows it. The real rate is unknown, so it is
+ * averaged over rates from 0.1% to 100%, each weighted by how well it explains the hits.
+ */
+const RATES = Array.from({ length: 2000 }, (_, i) => 10 ** (-3 + (3 * (i + 0.5)) / 2000));
+const hidden = (runs, hits, reruns) => {
+  const weights = RATES.map((rate) => rate ** hits * (1 - rate) ** (runs - hits));
+  return RATES.reduce((sum, rate, i) => sum + weights[i] * (1 - rate) ** reruns, 0) / weights.reduce((a, b) => a + b);
+};
+const recheckRows = [];
+for (const runs of [3, 10, 40, 100]) {
+  for (const hits of [3, 4, 5, 10].filter((value) => value <= runs)) {
+    const reruns = recheckRuns({ runs, hits });
+    recheckRows.push({ runs, hits, 'hidden, same runs': percent(hidden(runs, hits, runs)), reruns, hidden: percent(hidden(runs, hits, reruns)) });
+  }
+}
+console.table(recheckRows);
