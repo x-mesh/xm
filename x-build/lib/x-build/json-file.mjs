@@ -12,7 +12,7 @@ import { dirname } from 'node:path';
 // no await to yield on; Atomics.wait on a private SharedArrayBuffer is the only
 // real sleep available here.
 const SLEEP_SAB = new Int32Array(new SharedArrayBuffer(4));
-function sleepSync(ms) {
+export function sleepSync(ms) {
   if (!(ms > 0)) return;
   Atomics.wait(SLEEP_SAB, 0, 0, ms);
 }
@@ -118,12 +118,16 @@ function release(lockPath) {
   try { unlinkSync(lockPath); } catch { /* best effort */ }
 }
 
-/** Replaces the file in one step. The temporary name is unique, so two writers never share it. */
 export function writeJSONAtomic(path, data) {
+  writeFileAtomic(path, JSON.stringify(data, null, 2) + '\n');
+}
+
+/** Replaces the file in one step. The temporary name is unique, so two writers never share it. */
+export function writeFileAtomic(path, text) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    writeFileSync(tmp, text, 'utf8');
     renameSync(tmp, path);
   } catch (error) {
     rmSync(tmp, { force: true });

@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1798761989374,
+  "generatedAt": 1798806896664,
   "version": 3,
   "skills": [
     {
@@ -26,8 +26,8 @@
     },
     {
       "plugin": "build",
-      "sha256": "d5c14f73ca03b0a0f331f43ea872a8c6c8c720173de8ddc97bf39438b6851231",
-      "bytes": 39468,
+      "sha256": "75de4552a20f1db061b0b5c194b3fc57b2c7d5c974cacbd7e9e1af4ef709c771",
+      "bytes": 39882,
       "referencesSha256": "79dd3aabd2579526694178f6c5a0b00971a5d07e6c6dd4fa362bb78c0c931336",
       "referenceFiles": 11,
       "referenceBytes": 109857,

@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const CLI = join(import.meta.dirname, '..', 'x-build', 'lib', 'x-build-cli.mjs');
 const RUN = 'run-1';
@@ -10,16 +11,24 @@ const TIMEOUT = 60_000;
 
 // A stand-in for git-kit that implements the four subcommands lane mode uses with raw git and
 // prints the agent envelope. FAKE_GK_PRECHECK makes merge report a conflict without starting,
-// as the real git-kit precheck does.
+// as the real git-kit precheck does. FAKE_GK_HOLD names a subcommand that, when its work is done,
+// creates HOLD_DIR/held and waits for HOLD_DIR/go before it answers.
 const FAKE_GK = `
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 const argv = process.argv.slice(2);
 appendFileSync(process.env.FAKE_GK_LOG, JSON.stringify(argv) + '\\n');
 const args = argv.filter((arg) => !['--json', '--yes', '--no-ai'].includes(arg));
 const git = (...rest) => spawnSync('git', rest, { encoding: 'utf8' });
-const emit = (value, code = 0) => { process.stdout.write(JSON.stringify({ schema: 1, ok: value.state === 'ok', ...value }) + '\\n'); process.exit(code); };
+const emit = (value, code = 0) => {
+  if (process.env.FAKE_GK_HOLD === args[0]) {
+    writeFileSync(join(process.env.HOLD_DIR, 'held'), '');
+    while (!existsSync(join(process.env.HOLD_DIR, 'go'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+  process.stdout.write(JSON.stringify({ schema: 1, ok: value.state === 'ok', ...value }) + '\\n');
+  process.exit(code);
+};
 const error = (code, message, exit = 1) => emit({ state: 'error', error: { code, message } }, exit);
 const mergeHead = () => git('rev-parse', '-q', '--verify', 'MERGE_HEAD').status === 0;
 if (args[0] === 'worktree' && args[1] === 'acquire') {
@@ -112,6 +121,38 @@ function cli(ctx, args, env = {}) {
   return { code: result.status ?? 1, stdout: result.stdout || '', stderr: result.stderr || '' };
 }
 const progress = (ctx, sub, task, env) => cli(ctx, ['progress', sub, '--plan', RUN, ...(task ? ['--task', task] : []), '--json'], env);
+// The same call without waiting for it, so that another command can run meanwhile.
+function progressAsync(ctx, sub, task, env = {}) {
+  const child = spawn('node', [CLI, 'progress', sub, '--plan', RUN, '--task', task, '--json'], {
+    cwd: ctx.cwd, env: { ...process.env, XM_ROOT: join(ctx.cwd, '.xm'), X_BUILD_ROOT: undefined, XKIT_SERVER: undefined, ...ctx.env, HOLD_DIR: ctx.aux, ...env },
+  });
+  const result = { stdout: '', stderr: '' };
+  child.stdout.on('data', (data) => { result.stdout += data; });
+  child.stderr.on('data', (data) => { result.stderr += data; });
+  return new Promise((done) => child.on('close', (code) => done({ code, ...result })));
+}
+async function held(ctx) {
+  for (let i = 0; i < 1000; i++) {
+    if (existsSync(join(ctx.aux, 'held'))) return;
+    await sleep(20);
+  }
+  throw new Error('the command that had to wait never ran');
+}
+// Watches from before the starts run. A start that waits creates and removes its file in every
+// round, so a file with three events belongs to a start that saw the merge and went on waiting.
+function watchStarts(ctx) {
+  const events = new Map();
+  const watcher = watch(join(ctx.cwd, '.xm', 'plan', RUN), (type, name) => {
+    if (type === 'rename' && /^start-\d+\.lock$/.test(name)) events.set(name, (events.get(name) ?? 0) + 1);
+  });
+  return async (count) => {
+    const waiting = () => [...events.values()].filter((seen) => seen >= 3).length;
+    for (let i = 0; i < 1000 && waiting() < count; i++) await sleep(10);
+    watcher.close();
+    expect(waiting()).toBe(count);
+  };
+}
+const release = (ctx) => writeFileSync(join(ctx.aux, 'go'), '');
 const json = (result) => JSON.parse(result.stdout);
 const progressFile = (ctx) => JSON.parse(readFileSync(join(ctx.cwd, '.xm', 'plan', RUN, 'progress.json'), 'utf8'));
 const statuses = (ctx) => Object.fromEntries(json(progress(ctx, 'show')).tasks.map((t) => [t.id, t.status]));
@@ -787,5 +828,184 @@ describe('xm build progress next', () => {
       expect(progress(ctx, 'verify', 'A').code).toBe(0);
       expect(next(ctx).start).toEqual(['B']);
     } finally { cleanup(ctx); }
+  }, TIMEOUT);
+});
+
+describe('xm build progress lanes: commands that overlap', () => {
+  // Passes at once, except with GATE_EXIT: then it waits for the test and ends with that code.
+  const GATE = '[ -z "$GATE_EXIT" ] || { touch "$HOLD_DIR/held"; while [ ! -f "$HOLD_DIR/go" ]; do sleep 0.02; done; exit "$GATE_EXIT"; }';
+  const gated = () => setup(envelope({ aVerify: [GATE] }));
+
+  for (const exit of ['0', '1']) {
+    test('a verification that ends with ' + exit + ' after the merge leaves the task verified', async () => {
+      const ctx = gated();
+      try {
+        finishP(ctx);
+        laneVerified(ctx, 'A');
+        const late = progressAsync(ctx, 'verify', 'A', { GATE_EXIT: exit });
+        await held(ctx);
+        const merged = progress(ctx, 'merge', 'A');
+        expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+        const recorded = progressFile(ctx).tasks.A;
+        release(ctx);
+        const result = await late;
+        expect(progressFile(ctx).tasks.A).toEqual(recorded);
+        expect(statuses(ctx).A).toBe('verified');
+        expect(result.code).toBe(1);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toContain('the lane of A was merged at ' + recorded.lane.merged_at + ' while this verification ran');
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
+  test('a verification that ends after its task was started again is not recorded', async () => {
+    const ctx = gated();
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const late = progressAsync(ctx, 'verify', 'A', { GATE_EXIT: '0' });
+      await held(ctx);
+      startLane(ctx, 'A');
+      release(ctx);
+      const result = await late;
+      expect(progressFile(ctx).tasks.A.state).toBe('in_progress');
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('A was started again while this verification ran');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a start during a merge waits for it: another task starts, and the merged task keeps its record', async () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const merging = progressAsync(ctx, 'merge', 'A', { FAKE_GK_HOLD: 'merge' });
+      await held(ctx);
+      const startsWaiting = watchStarts(ctx);
+      const starting = [progressAsync(ctx, 'start', 'B'), progressAsync(ctx, 'start', 'A')];
+      await startsWaiting(2);
+      release(ctx);
+      const [merged, other, same] = await Promise.all([merging, ...starting]);
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(other.code, other.stderr).toBe(0);
+      expect(json(other).base).toBe(git(ctx.cwd, 'rev-parse', 'HEAD'));
+      const record = progressFile(ctx).tasks.A;
+      expect(record.state).toBe('verified');
+      expect(record.lane.merged_at).toBeString();
+      expect(same.code).toBe(1);
+      expect(same.stderr).toContain('the lane of A was merged at ' + record.lane.merged_at);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a start names the merge that keeps running, not the files of that merge', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      const lock = join(ctx.cwd, '.xm', 'plan', RUN, 'merge.lock');
+      writeFileSync(lock, String(process.pid));
+      writeFileSync(join(ctx.cwd, 'src', 'p.txt'), 'half merged\n');
+      const refused = progress(ctx, 'start', 'B');
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('merge` is running (pid ' + process.pid + ')');
+      expect(refused.stderr).not.toContain('commit them first');
+      expect(progressFile(ctx).tasks.B).toBeUndefined();
+      expect(readFileSync(lock, 'utf8')).toBe(String(process.pid));
+      // A task that runs in the root: the merge records its outcome after it records the merge.
+      const before = progressFile(ctx).tasks.P;
+      const root = progress(ctx, 'start', 'P');
+      expect(root.code).toBe(1);
+      expect(root.stderr).toContain('merge` is running (pid ' + process.pid + ')');
+      expect(progressFile(ctx).tasks.P).toEqual(before);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a start that depends on the task being merged waits for it', async () => {
+    const plan = envelope();
+    plan.tasks.push({ ...plan.tasks[2], id: 'C', title: 'Lane C', depends_on: ['A'], expected_files: ['src/c.txt'], verify_commands: ['test -f src/c.txt'] });
+    plan.steps.push(['C']);
+    const ctx = setup(plan);
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const merging = progressAsync(ctx, 'merge', 'A', { FAKE_GK_HOLD: 'merge' });
+      await held(ctx);
+      const startsWaiting = watchStarts(ctx);
+      const starting = progressAsync(ctx, 'start', 'C');
+      await startsWaiting(1);
+      release(ctx);
+      const [merged, started] = await Promise.all([merging, starting]);
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(started.code, started.stderr).toBe(0);
+      expect(json(started).base).toBe(git(ctx.cwd, 'rev-parse', 'HEAD'));
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a start checks the tasks it needs again after it waited', async () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      const dir = join(ctx.cwd, '.xm', 'plan', RUN);
+      writeFileSync(join(dir, 'merge.lock'), String(process.pid));
+      const startsWaiting = watchStarts(ctx);
+      const starting = progressAsync(ctx, 'start', 'B');
+      await startsWaiting(1);
+      const data = progressFile(ctx);
+      data.tasks.P.state = 'in_progress';
+      writeFileSync(join(dir, 'progress.json'), JSON.stringify(data));
+      rmSync(join(dir, 'merge.lock'));
+      const refused = await starting;
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('B cannot start: P of an earlier step is not verified');
+      expect(progressFile(ctx).tasks.B).toBeUndefined();
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a file left by a killed start does not stop a merge when its pid belongs to another process', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const left = join(ctx.cwd, '.xm', 'plan', RUN, 'start-' + process.pid + '.lock');
+      writeFileSync(left, '');
+      const old = Date.now() / 1000 - 11 * 60;
+      utimesSync(left, old, old);
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(existsSync(left)).toBe(false);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a merge waits for a start that is running', async () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const starting = progressAsync(ctx, 'start', 'B', { FAKE_GK_HOLD: 'worktree' });
+      await held(ctx);
+      const merging = progressAsync(ctx, 'merge', 'A');
+      expect(await Promise.race([merging.then(() => 'ended'), sleep(800).then(() => 'waiting')])).toBe('waiting');
+      release(ctx);
+      const [started, merged] = await Promise.all([starting, merging]);
+      expect(started.code, started.stderr).toBe(0);
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(existsSync(join(ctx.cwd, '.xm', 'plan', RUN, 'merge.lock'))).toBe(false);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('processes that write the same Markdown file at once do not take each other\'s temporary file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'xb-writemd-'));
+    try {
+      const io = JSON.stringify(join(import.meta.dirname, '..', 'x-build', 'lib', 'x-build', 'cli-io.mjs'));
+      const script = `import { writeMD } from ${io}; while (Date.now() < ${Date.now() + 1000}) {} for (let i = 0; i < 300; i++) writeMD(${JSON.stringify(join(dir, 'tasks.md'))}, 'text\\n');`;
+      const ended = await Promise.all(Array.from({ length: 6 }, () => new Promise((done) => {
+        const child = spawn('node', ['--input-type=module', '-e', script]);
+        let stderr = '';
+        child.stderr.on('data', (data) => { stderr += data; });
+        child.on('close', (code) => done({ code, stderr }));
+      })));
+      expect(ended).toEqual(Array.from({ length: 6 }, () => ({ code: 0, stderr: '' })));
+      expect(readdirSync(dir)).toEqual(['tasks.md']);
+      expect(readFileSync(join(dir, 'tasks.md'), 'utf8')).toBe('text\n');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   }, TIMEOUT);
 });
