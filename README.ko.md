@@ -124,7 +124,7 @@ bash xm/scripts/install.sh
 curl -fsSL https://raw.githubusercontent.com/x-mesh/xm/main/xm/scripts/install.sh | bash
 ```
 
-인스톨러는 `~/.local/bin/xm`을 설치합니다(`XM_BIN_DIR`로 경로 변경 가능, `PATH`에 있어야 함). 기존 설치에서는 버전을 비교해 업데이트가 있을 때 적용할지 묻고, 무인 설치에서는 `--yes`로 확인을 생략할 수 있습니다. `claude`가 `PATH`에 있으면 누락된 마켓플레이스 플러그인을 설치하고, 확인 후 기존 플러그인을 업데이트합니다. Linux의 Codex 전용 호스트를 포함해 `codex`가 `PATH`에 있으면 global Codex Skill/플러그인 manifest를 생성하고 `codex plugin add xm@personal` 및 훅 활성화까지 실행합니다. 설치 후 Codex는 새 thread를 시작하고, Claude Code는 `/reload-plugins`를 실행하세요.
+인스톨러는 `~/.local/bin/xm`을 설치합니다(`XM_BIN_DIR`로 경로 변경 가능, `PATH`에 있어야 함). 기존 설치에서는 버전을 비교해 업데이트가 있을 때 적용할지 묻고, 무인 설치에서는 `--yes`로 확인을 생략할 수 있습니다. `claude`가 `PATH`에 있으면 누락된 마켓플레이스 플러그인을 설치하고, 확인 후 기존 플러그인을 업데이트합니다. Linux의 Codex 전용 호스트를 포함해 `codex`가 `PATH`에 있으면 global Codex Skill/플러그인 manifest를 생성하고 `codex plugin add xm@<marketplace>` 및 훅 활성화까지 실행합니다. 마켓플레이스 이름은 `~/.agents/plugins/marketplace.json`에서 읽으며, 파일이 없으면 `personal`이라는 이름으로 새로 만듭니다. 설치 후 Codex는 새 thread를 시작하고, Claude Code는 `/reload-plugins`를 실행하세요.
 
 #### 전역 훅 설치 (`xm setup`)
 

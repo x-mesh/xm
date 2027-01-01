@@ -393,8 +393,18 @@ if command -v codex >/dev/null 2>&1; then
   node "$INSTALL_CLI" --target codex --global --yes --force \
     --skills-dir "$BUNDLE_XM/skills" --lib-dir "$BUNDLE_XM/lib"
   info "Refreshing Codex plugin cache..."
-  if ! codex plugin add xm@personal; then
-    error "Codex plugin activation failed: codex plugin add xm@personal"
+  # The installer adds xm to an existing marketplace file and keeps that file's name.
+  CODEX_MARKETPLACE_JSON="$HOME/.agents/plugins/marketplace.json"
+  if ! CODEX_MARKETPLACE="$(node -e '
+    const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+    if (typeof j.name!=="string" || !j.name) throw new Error("marketplace has no name");
+    process.stdout.write(j.name);
+  ' "$CODEX_MARKETPLACE_JSON")"; then
+    error "Could not read the Codex marketplace name from $CODEX_MARKETPLACE_JSON"
+    exit 1
+  fi
+  if ! codex plugin add "xm@$CODEX_MARKETPLACE"; then
+    error "Codex plugin activation failed: codex plugin add xm@$CODEX_MARKETPLACE"
     exit 1
   fi
   codex features enable hooks >/dev/null 2>&1 || warn "Could not enable Codex hooks automatically; run: codex features enable hooks"

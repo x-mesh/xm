@@ -1004,7 +1004,7 @@ case "$CMD" in
         exit 0
       fi
       if [ "$DRY" = "1" ]; then
-        echo "🔍 Dry run — would run the xm installer and refresh xm@personal."
+        echo "🔍 Dry run — would run the xm installer and refresh the Codex plugin cache."
         exit 0
       fi
       echo "→ The active xm lib is the Codex bundle; running the xm installer"

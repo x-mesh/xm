@@ -312,6 +312,32 @@ describe('install-cli — install + idempotency (SC1, SC5)', () => {
     expect(readFileSync(agentsPath, 'utf8')).toContain('# user rules');
     expect(readFileSync(agentsPath, 'utf8')).not.toContain('xm:BEGIN');
   });
+  test('codex migration removes the folders of a retired skill but keeps user files', () => {
+    const tmp = seedTmp();
+    const retired = {
+      'plugins/xm/skills/extreme/SKILL.md': 'retired skill\n',
+      'plugins/xm/skills/extreme/references/measured.md': 'retired reference\n',
+      '.agents/skills/xm-extreme/SKILL.md': 'retired standalone\n',
+    };
+    for (const [relativePath, content] of Object.entries(retired)) {
+      mkdirSync(dirname(join(tmp, relativePath)), { recursive: true });
+      writeFileSync(join(tmp, relativePath), content);
+    }
+    const userNote = join(tmp, '.agents', 'skills', 'xm-extreme', 'my-notes.md');
+    writeFileSync(userNote, 'mine\n');
+    writeManifest(buildManifest({
+      target: 'codex',
+      scope: 'local',
+      installRoot: tmp,
+      entries: Object.entries(retired).map(([relativePath, content]) => ({ relativePath, content, mode: 0o644 })),
+    }));
+    const migrated = run(['--target', 'codex', '--skills-dir', SKILLS, '--lib-dir', LIB], { cwd: tmp });
+    expect(migrated.status).toBe(0);
+    expect(migrated.stderr).not.toContain('failed stale cleanup');
+    expect(existsSync(join(tmp, 'plugins', 'xm', 'skills', 'extreme'))).toBe(false);
+    expect(existsSync(join(tmp, '.agents', 'skills', 'xm-extreme', 'SKILL.md'))).toBe(false);
+    expect(readFileSync(userNote, 'utf8')).toBe('mine\n');
+  });
   test('codex migration preserves AGENTS block owned by antigravity', () => {
     const tmp = seedTmp();
     const agentsPath = join(tmp, 'AGENTS.md');

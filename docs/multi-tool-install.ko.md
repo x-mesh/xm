@@ -123,7 +123,7 @@ codex plugin add xm@<installer가-출력한-marketplace>
 
 # 글로벌 권장
 node xm/lib/install/install-cli.mjs --target codex --global
-codex plugin add xm@personal
+codex plugin add xm@<installer가-출력한-marketplace>
 
 # 훅 활성화 (1회)
 codex features enable hooks
