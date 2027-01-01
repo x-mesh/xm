@@ -124,6 +124,64 @@ describe('xm update cross-target convergence', () => {
     expect(result.stdout).toContain('Dry run — would run the xm installer');
   });
 
+  function codexUpdateAgainstBranch({ refs, env = {} }) {
+    const home = mkdtempSync(join(tmpdir(), 'xm-update-codex-pinned-'));
+    const bin = join(home, 'bin');
+    const calls = join(home, 'calls.log');
+    const installer = join(home, 'fixture-installer.sh');
+    const bundle = join(home, 'plugins', 'xm', '.codex-plugin', 'plugin.json');
+    mkdirSync(join(home, '.codex', 'xm', 'lib'), { recursive: true });
+    mkdirSync(dirname(bundle), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(bundle, JSON.stringify({ version: '0.1.0' }));
+    executable(join(bin, 'codex'), 'exit 0');
+    executable(installer, `echo "installer $* XM_REPO_URL=$XM_REPO_URL" >> "$XM_TEST_CALLS"
+      printf '%s' '{"version":"${VERSION}"}' > "${bundle}"`);
+    executable(join(bin, 'curl'), `echo "$*" >> "$XM_TEST_CALLS"
+      case "$*" in
+        *info/refs*) ${refs} ;;
+        *marketplace.json*) printf '%s' '{"plugins":[{"name":"xm","version":"${VERSION}"}]}' ;;
+        *install.sh*) while [ "$#" -gt 0 ]; do [ "$1" = "-o" ] && cp "${installer}" "$2"; shift; done ;;
+      esac`);
+    const { XM_REPO_URL: _ignoredRepoUrl, ...cleanEnv } = BASE_ENV;
+    const result = spawnSync('bash', [SCRIPT, 'update'], {
+      cwd: home,
+      env: { ...cleanEnv, HOME: home, PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH}`, XM_TEST_CALLS: calls, ...env },
+      encoding: 'utf8',
+    });
+    if (result.status !== 0) throw new Error(`stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+    return { ...result, log: readFileSync(calls, 'utf8') };
+  }
+
+  const RAW = 'https://raw.githubusercontent.com/x-mesh/xm';
+  const HEAD_SHA = 'a1'.repeat(20);
+  const OTHER_SHA = 'b2'.repeat(20);
+
+  // raw.githubusercontent.com serves a branch URL from cache for up to five
+  // minutes and ignores the query string, so only a commit URL is current.
+  test('reads the version and the installer from the commit main points to', () => {
+    const { log, stderr } = codexUpdateAgainstBranch({
+      refs: `printf '001e# service=git-upload-pack\n0000015b${OTHER_SHA} HEAD\0multi_ack\n003f${OTHER_SHA} refs/heads/main-old\n003d${HEAD_SHA} refs/heads/main\n0000'`,
+    });
+    expect(log).toContain(`${RAW}/${HEAD_SHA}/.claude-plugin/marketplace.json`);
+    expect(log).toContain(`${RAW}/${HEAD_SHA}/xm/scripts/install.sh`);
+    expect(log).toContain(`installer --yes XM_REPO_URL=${RAW}/${HEAD_SHA}`);
+    expect(log).not.toContain(`${RAW}/main/`);
+    expect(stderr).toBe('');
+  });
+
+  test('falls back to the branch URL with a notice when the commit cannot be read', () => {
+    const { log, stderr } = codexUpdateAgainstBranch({ refs: 'exit 22' });
+    expect(log).toContain(`${RAW}/main/.claude-plugin/marketplace.json`);
+    expect(stderr).toContain('could not read the latest commit of main');
+  });
+
+  test('XM_REPO_URL is used as given, without a commit lookup', () => {
+    const { log } = codexUpdateAgainstBranch({ refs: 'exit 22', env: { XM_REPO_URL: 'https://mirror.example/xm' } });
+    expect(log).toContain('https://mirror.example/xm/.claude-plugin/marketplace.json');
+    expect(log).not.toContain('info/refs');
+  });
+
   function updateWithCodexOverlay({ withPublic }) {
     const home = mkdtempSync(join(tmpdir(), 'xm-update-'));
     const bin = join(home, 'bin');
