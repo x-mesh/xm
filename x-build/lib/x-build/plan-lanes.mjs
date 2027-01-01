@@ -1,6 +1,6 @@
 /** Lane mode of `xm build progress`: each task that can run beside another one runs in its own git worktree, and the root merges the lanes one at a time. */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { exitFail, modifyJSON } from './cli-io.mjs';
 import { sleepSync } from './json-file.mjs';
@@ -15,6 +15,8 @@ const LANE_STATES = ['in_progress', 'lane_verified', 'merge_conflict'];
 // it. A start only creates a worktree, so a merge waits long enough for a large checkout.
 const START_WAITS_MS = 5_000;
 const MERGE_WAITS_MS = 30_000;
+// A killed start leaves its file, and its pid can go to another process. No start runs this long.
+const START_FILE_STALE_MS = 10 * 60_000;
 
 // A merged lane task is a root task from then on: start and verify run in the root. So is a
 // task that was started in the root before the plan turned lanes on: execution is not part of
@@ -160,11 +162,14 @@ function waitForStarts(session) {
     for (const name of readdirSync(session.dir)) {
       const pid = Number(START_FILE.exec(name)?.[1]);
       if (!pid) continue;
-      if (pidAlive(pid)) running.push(pid);
-      else rmSync(join(session.dir, name), { force: true });
+      const path = join(session.dir, name);
+      const written = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+      if (written === undefined) continue;
+      if (pidAlive(pid) && Date.now() - written < START_FILE_STALE_MS) running.push({ pid, path });
+      else rmSync(path, { force: true });
     }
     if (!running.length) return;
-    if (Date.now() >= deadline) fail('`xm build progress start` is still running (pid ' + running.join(', ') + '); run merge again when it ends');
+    if (Date.now() >= deadline) fail('`xm build progress start` is still running (pid ' + running.map(({ pid }) => pid).join(', ') + '); run merge again when it ends. If that process is not a start, remove ' + running.map(({ path }) => path).join(', '));
     sleepSync(50);
   }
 }

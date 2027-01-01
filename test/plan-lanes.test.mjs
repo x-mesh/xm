@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -138,14 +138,19 @@ async function held(ctx) {
   }
   throw new Error('the command that had to wait never ran');
 }
-// A waiting start creates and removes its file again and again, so the names are collected.
-async function startsWaiting(ctx, count) {
-  const names = new Set();
-  for (let i = 0; i < 5000 && names.size < count; i++) {
-    for (const name of readdirSync(join(ctx.cwd, '.xm', 'plan', RUN))) if (/^start-\d+\.lock$/.test(name)) names.add(name);
-    await sleep(1);
-  }
-  expect(names.size).toBe(count);
+// Watches from before the starts run. A start that waits creates and removes its file in every
+// round, so a file with three events belongs to a start that saw the merge and went on waiting.
+function watchStarts(ctx) {
+  const events = new Map();
+  const watcher = watch(join(ctx.cwd, '.xm', 'plan', RUN), (type, name) => {
+    if (type === 'rename' && /^start-\d+\.lock$/.test(name)) events.set(name, (events.get(name) ?? 0) + 1);
+  });
+  return async (count) => {
+    const waiting = () => [...events.values()].filter((seen) => seen >= 3).length;
+    for (let i = 0; i < 1000 && waiting() < count; i++) await sleep(10);
+    watcher.close();
+    expect(waiting()).toBe(count);
+  };
 }
 const release = (ctx) => writeFileSync(join(ctx.aux, 'go'), '');
 const json = (result) => JSON.parse(result.stdout);
@@ -876,8 +881,9 @@ describe('xm build progress lanes: commands that overlap', () => {
       laneVerified(ctx, 'A');
       const merging = progressAsync(ctx, 'merge', 'A', { FAKE_GK_HOLD: 'merge' });
       await held(ctx);
+      const startsWaiting = watchStarts(ctx);
       const starting = [progressAsync(ctx, 'start', 'B'), progressAsync(ctx, 'start', 'A')];
-      await startsWaiting(ctx, 2);
+      await startsWaiting(2);
       release(ctx);
       const [merged, other, same] = await Promise.all([merging, ...starting]);
       expect(merged.code, merged.stderr + merged.stdout).toBe(0);
@@ -923,8 +929,9 @@ describe('xm build progress lanes: commands that overlap', () => {
       laneVerified(ctx, 'A');
       const merging = progressAsync(ctx, 'merge', 'A', { FAKE_GK_HOLD: 'merge' });
       await held(ctx);
+      const startsWaiting = watchStarts(ctx);
       const starting = progressAsync(ctx, 'start', 'C');
-      await startsWaiting(ctx, 1);
+      await startsWaiting(1);
       release(ctx);
       const [merged, started] = await Promise.all([merging, starting]);
       expect(merged.code, merged.stderr + merged.stdout).toBe(0);
@@ -939,8 +946,9 @@ describe('xm build progress lanes: commands that overlap', () => {
       finishP(ctx);
       const dir = join(ctx.cwd, '.xm', 'plan', RUN);
       writeFileSync(join(dir, 'merge.lock'), String(process.pid));
+      const startsWaiting = watchStarts(ctx);
       const starting = progressAsync(ctx, 'start', 'B');
-      await startsWaiting(ctx, 1);
+      await startsWaiting(1);
       const data = progressFile(ctx);
       data.tasks.P.state = 'in_progress';
       writeFileSync(join(dir, 'progress.json'), JSON.stringify(data));
@@ -949,6 +957,21 @@ describe('xm build progress lanes: commands that overlap', () => {
       expect(refused.code).toBe(1);
       expect(refused.stderr).toContain('B cannot start: P of an earlier step is not verified');
       expect(progressFile(ctx).tasks.B).toBeUndefined();
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a file left by a killed start does not stop a merge when its pid belongs to another process', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const left = join(ctx.cwd, '.xm', 'plan', RUN, 'start-' + process.pid + '.lock');
+      writeFileSync(left, '');
+      const old = Date.now() / 1000 - 11 * 60;
+      utimesSync(left, old, old);
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(existsSync(left)).toBe(false);
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
