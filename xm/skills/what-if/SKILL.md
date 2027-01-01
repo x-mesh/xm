@@ -28,7 +28,7 @@ Read the arguments with the conversation. Requests to edit the skill or its CLI 
 When proposing challenges, prioritize these outcomes in the default menu. Include a candidate for each when the repository supports it.
 
 - **Faster behavior.** Name a user-visible operation and a fixed workload. Measure the baseline, try an improvement, and verify the same results with a held-out check.
-- **Undetected bugs.** Pick a concrete invariant and plausible failure conditions. For interacting conditions, use the compound stress workflow and reduce a reproduced failure to a repeatable case.
+- **Undetected bugs.** Pick a concrete invariant and plausible failure conditions. Choose the conditions from [break scenarios](references/scenarios.md). For interacting conditions, use the compound stress workflow and reduce a reproduced failure to a repeatable case.
 - **Missing tests.** Name a specific behavior and the defect its current tests could miss. Use `bugs` for a historical fix, or `prove` for a finite invariant with a deliberately broken implementation. If the request is to assess the existing suite against source changes, route to mutate. Show which existing test misses the chosen defect and which added assertion catches it, when the task includes writing tests. Report line coverage as a lead, with execution evidence for the confirmed gap.
 
 Read [measured modes](references/measured.md) for `faster` or `smaller`, and [evidence modes](references/evidence.md) for `break`, `bugs`, or `prove`.
