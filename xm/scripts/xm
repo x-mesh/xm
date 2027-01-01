@@ -975,6 +975,18 @@ case "$CMD" in
 
     # 2. Remote latest version
     command -v curl >/dev/null 2>&1 || { echo "xm update: curl required" >&2; exit 1; }
+    # raw.githubusercontent.com caches a branch URL for up to five minutes and
+    # ignores the query string, so right after a release it can still serve the
+    # previous version. The ref advertisement is not cached; a commit URL is exact.
+    if [ -z "${XM_REPO_URL:-}" ]; then
+      MAIN_SHA="$(curl -fsSL --max-time 5 "https://github.com/x-mesh/xm.git/info/refs?service=git-upload-pack" 2>/dev/null \
+        | LC_ALL=C grep -aoE '[0-9a-f]{40} refs/heads/main$' | cut -c1-40 || true)"
+      if [ -n "$MAIN_SHA" ]; then
+        REPO_URL="https://raw.githubusercontent.com/x-mesh/xm/$MAIN_SHA"
+      else
+        echo "xm update: could not read the latest commit of main; the version may be up to 5 minutes old" >&2
+      fi
+    fi
     REMOTE_JSON="$(curl -fsSL --max-time 5 "$REPO_URL/.claude-plugin/marketplace.json" 2>/dev/null || echo "")"
     if [ -z "$REMOTE_JSON" ]; then
       echo "xm update: could not reach $REPO_URL (offline?)" >&2
@@ -1015,7 +1027,7 @@ case "$CMD" in
         UPDATE_INSTALLER="$(mktemp "${TMPDIR:-/tmp}/xm-installer-XXXXXX.sh")"
         trap 'rm -f "$UPDATE_INSTALLER"' EXIT INT TERM
         curl -fsSL "$REPO_URL/xm/scripts/install.sh" -o "$UPDATE_INSTALLER"
-        bash "$UPDATE_INSTALLER" --yes || INSTALL_EXIT=$?
+        XM_REPO_URL="$REPO_URL" bash "$UPDATE_INSTALLER" --yes || INSTALL_EXIT=$?
       fi
       if [ "$INSTALL_EXIT" != "0" ]; then
         echo "xm update: the xm installer exited $INSTALL_EXIT; the update is incomplete." >&2
