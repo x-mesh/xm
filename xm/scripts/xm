@@ -29,6 +29,18 @@ CMD="${1:-help}"
 # When invoked from a directory containing .xm/, ensure the project is in the
 # registry. Silent on already-registered. Skipped for management commands so
 # `xm project import` / `gc` / `--help` don't trigger themselves.
+# Succeeds when the registry already lists this directory, without the node process
+# that `register` needs: registering a known project changes nothing. It answers only
+# for the root of a main working tree. Any other case, such as a linked worktree, a
+# subdirectory, or a path that JSON escapes, fails here and goes to `register`.
+already_registered() {
+  local file="$HOME/.xm/projects.json" registry dir
+  [ -d ".xm" ] && [ -f ".git/HEAD" ] && [ -z "${GIT_DIR:-}${GIT_COMMON_DIR:-}" ] && [ -r "$file" ] || return 1
+  registry="$(<"$file")"
+  dir="$(pwd -P)"
+  [[ "$registry" == '{'*'"version": 1,'*"\"path\": \"$dir\""*'}' ]]
+}
+
 self_register() {
   # Best-effort only — must always return 0 so `set -e` does not kill the
   # whole script when called from a directory without .xm/.git.
@@ -39,6 +51,7 @@ self_register() {
     what-if:status|extreme:status) return 0 ;;
   esac
   [ -d ".xm" ] || [ -f ".git" ] || [ -d ".git" ] || return 0
+  already_registered && return 0
   local libPath
   libPath="$(plugin_lib xm lib 2>/dev/null)" || return 0
   [ -f "$libPath/x-projects-cli.mjs" ] || return 0
