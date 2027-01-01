@@ -153,7 +153,8 @@ export function lastRead() {
  *
  * @param {string} tool
  * @param {{ ref?: string, head?: string, ts?: string, status?: string,
- *           note?: string, artifact_ref?: string, session_id?: string }} entry
+ *           note?: string, artifact_ref?: string, session_id?: string,
+ *           current_head?: string }} entry  current_head: HEAD as the caller just read it
  * @returns {object} the stored record for `tool`
  */
 export function lastWrite(tool, entry = {}) {
@@ -194,8 +195,9 @@ export function lastWrite(tool, entry = {}) {
     if (entry.session_id) record.session_id = entry.session_id;
 
     // FM6: flag a broken chain only when we can prove `base` is unreachable.
-    // A commit is its own ancestor, so an unmoved HEAD needs no git call.
-    if (base && base !== record.head) {
+    // A base that is still HEAD needs no git call. Only the caller knows that: a rebuild
+    // writes the heads of old traces, and those can be unreachable.
+    if (base && base !== entry.current_head) {
       const broken = chainBroken(process.cwd(), base);
       if (broken === true) record.chain_broken = true;
     }

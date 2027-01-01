@@ -175,6 +175,7 @@ function cmdRecord(pos, opts) {
   const entry = {
     ref,
     head,
+    current_head: head,
     status: opts.status ?? null,
     note: opts.note ?? null,
     artifact_ref: opts.artifact ?? null,
