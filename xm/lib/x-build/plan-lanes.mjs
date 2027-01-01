@@ -133,19 +133,24 @@ function recordLane(session, task, seen, change) {
 // start leaves a file with its pid and then looks for a merge; a merge takes its lock and then
 // looks for these files. So one of the two always sees the other, and starts still run together.
 const START_FILE = /^start-(\d+)\.lock$/;
-export function enterStart(session, task) {
+export function waitForMerge(session, task) {
   const path = join(session.dir, 'start-' + process.pid + '.lock');
   const leave = () => rmSync(path, { force: true });
+  // The file stays until the process ends, so no merge runs while this start writes its record.
   process.once('exit', leave);
+  const mergedAt = () => readProgress(session).tasks[task.id]?.lane?.merged_at;
+  const before = mergedAt();
   const deadline = Date.now() + START_WAITS_MS;
   for (;;) {
     writeFileSync(path, '');
     const pid = mergeLockHolder(session);
-    if (!pidAlive(pid)) return leave;
+    if (!pidAlive(pid)) break;
     leave();
     if (Date.now() >= deadline) fail('task ' + task.id + ' cannot start: `xm build progress merge` is running (pid ' + pid + ') and changes the repository root; run `' + progressCommand(session, 'start', task) + '` again when it ends');
     sleepSync(50);
   }
+  // This start was sent for the lane, and that lane is gone.
+  if (mergedAt() !== before) fail(mergedMessage(task, readProgress(session).tasks[task.id].lane) + ' while this start waited; run `' + progressCommand(session, 'start', task) + '` again only to work on it in the repository root');
 }
 
 function waitForStarts(session) {
@@ -165,18 +170,7 @@ function waitForStarts(session) {
 }
 
 export async function startLane(session, task, json) {
-  const leave = enterStart(session, task);
-  try {
-    acquireLane(session, task, json);
-  } finally {
-    leave();
-  }
-}
-
-function acquireLane(session, task, json) {
   const records = readProgress(session).tasks;
-  // A merge of this task can have ended while this start waited for it.
-  if (records[task.id]?.lane?.merged_at) fail(mergedMessage(task, records[task.id].lane) + ' while this start waited; run `' + progressCommand(session, 'start', task) + '` again only to work on it in the repository root');
   if (gitOut(session.root, ['ls-files', '--', '.xm']).trim()) fail('lane task ' + task.id + ' cannot start: .xm/ is tracked by git in ' + session.root + '; lanes keep progress in the untracked .xm/ of the root. Untrack it (`git rm -r --cached .xm` and add .xm/ to .gitignore) first');
   // Only new files that a finished task changed since its start count: the user's own untracked
   // files stay out of it.

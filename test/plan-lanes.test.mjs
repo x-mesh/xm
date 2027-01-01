@@ -138,6 +138,15 @@ async function held(ctx) {
   }
   throw new Error('the command that had to wait never ran');
 }
+// A waiting start creates and removes its file again and again, so the names are collected.
+async function startsWaiting(ctx, count) {
+  const names = new Set();
+  for (let i = 0; i < 5000 && names.size < count; i++) {
+    for (const name of readdirSync(join(ctx.cwd, '.xm', 'plan', RUN))) if (/^start-\d+\.lock$/.test(name)) names.add(name);
+    await sleep(1);
+  }
+  expect(names.size).toBe(count);
+}
 const release = (ctx) => writeFileSync(join(ctx.aux, 'go'), '');
 const json = (result) => JSON.parse(result.stdout);
 const progressFile = (ctx) => JSON.parse(readFileSync(join(ctx.cwd, '.xm', 'plan', RUN, 'progress.json'), 'utf8'));
@@ -868,7 +877,7 @@ describe('xm build progress lanes: commands that overlap', () => {
       const merging = progressAsync(ctx, 'merge', 'A', { FAKE_GK_HOLD: 'merge' });
       await held(ctx);
       const starting = [progressAsync(ctx, 'start', 'B'), progressAsync(ctx, 'start', 'A')];
-      await sleep(600);
+      await startsWaiting(ctx, 2);
       release(ctx);
       const [merged, other, same] = await Promise.all([merging, ...starting]);
       expect(merged.code, merged.stderr + merged.stdout).toBe(0);
@@ -901,6 +910,45 @@ describe('xm build progress lanes: commands that overlap', () => {
       expect(root.code).toBe(1);
       expect(root.stderr).toContain('merge` is running (pid ' + process.pid + ')');
       expect(progressFile(ctx).tasks.P).toEqual(before);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a start that depends on the task being merged waits for it', async () => {
+    const plan = envelope();
+    plan.tasks.push({ ...plan.tasks[2], id: 'C', title: 'Lane C', depends_on: ['A'], expected_files: ['src/c.txt'], verify_commands: ['test -f src/c.txt'] });
+    plan.steps.push(['C']);
+    const ctx = setup(plan);
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const merging = progressAsync(ctx, 'merge', 'A', { FAKE_GK_HOLD: 'merge' });
+      await held(ctx);
+      const starting = progressAsync(ctx, 'start', 'C');
+      await startsWaiting(ctx, 1);
+      release(ctx);
+      const [merged, started] = await Promise.all([merging, starting]);
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(started.code, started.stderr).toBe(0);
+      expect(json(started).base).toBe(git(ctx.cwd, 'rev-parse', 'HEAD'));
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a start checks the tasks it needs again after it waited', async () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      const dir = join(ctx.cwd, '.xm', 'plan', RUN);
+      writeFileSync(join(dir, 'merge.lock'), String(process.pid));
+      const starting = progressAsync(ctx, 'start', 'B');
+      await startsWaiting(ctx, 1);
+      const data = progressFile(ctx);
+      data.tasks.P.state = 'in_progress';
+      writeFileSync(join(dir, 'progress.json'), JSON.stringify(data));
+      rmSync(join(dir, 'merge.lock'));
+      const refused = await starting;
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('B cannot start: P of an earlier step is not verified');
+      expect(progressFile(ctx).tasks.B).toBeUndefined();
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
