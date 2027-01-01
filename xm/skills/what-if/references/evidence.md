@@ -6,11 +6,11 @@ Each claim needs evidence that can distinguish a real result from a broken harne
 
 ## Break
 
-1. Inspect the target for shared state, external calls, and resource use. Name the code location and observable symptom for each plausible condition.
-2. Isolate state, home, and config in temporary directories and use local fake peers. Exercise relevant conditions such as simultaneous writers, a stalled peer, memory limits, tail latency, or interruption between writes. Check that the user's actual files are untouched.
+1. Inspect the target for shared state, external calls, and resource use. Read [break scenarios](scenarios.md) and select the conditions that fit that code. Name the code location and observable symptom for each one.
+2. Isolate state, home, and config in temporary directories and use local fake peers. Check that the user's actual files are untouched.
 3. Create stress and control commands with the same workload and assertions, varying only the stress condition. On the exact symptom, print the expected marker and exit unsuccessfully. Make setup failures distinguishable from the symptom. Check per-caller results when multiple callers run together. A command that refuses to run because another one was first is often correct behavior: print the marker only after you checked that the operation whose result was lost had reported success. Run both commands manually before recording evidence.
 4. Run `xm what-if try --id <ID> --claim "<symptom>" --stress "<command>" --control "<command>" --expect "<marker>"`. The default is ten control/stress pairs. A `reproduced` verdict requires at least three marker-matching failures under stress and zero control failures. For a suspected rare race, vary the timing and caller count and use more runs, such as `--runs 100`.
-5. Report each claim, the observed failures and trials, and whether normal use can reach the reproduced condition. If a control failed early, state that the remaining stress trials were skipped. Leave fixes for a follow-up when requested.
+5. Report each claim, the observed failures and trials, and whether normal use can reach the reproduced condition. If a control failed early, state that the remaining stress trials were skipped. Name the scenarios that fit the target but were not tried. Leave fixes for a follow-up when requested.
 6. When the user asks for the fix, work in the same worktree, because the record and the ignored scripts are there. Add a regression test that fails first, commit the fix, and run `xm what-if recheck --id <ID> --json`. It repeats the recorded commands of every reproduced claim. `fixed` means that the symptom did not appear in the recorded number of runs and nothing else failed. `still_failing` and `inconclusive` exit with code 3: read the reason. Pass `--claim "<claim>"` to run long claims in separate calls.
 
 ### Compound stress and minimal reproduction
