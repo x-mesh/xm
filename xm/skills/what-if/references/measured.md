@@ -28,6 +28,8 @@ Commands run in the invoking shell environment. Keep any output files in ignored
 
 ## Audit and report
 
-Run `xm what-if audit --id <ID> --cmd "<held-out check>" --json` with the accepted tree checked out. Read the full baseline-to-best diff. Look for skipped work, input-specific shortcuts, cross-run cache reuse, removed behavior, and code moved into strings or data files. Check that the protected paths have an empty diff from the baseline.
+Run `xm what-if audit --id <ID> --cmd "<held-out check>" --broken <PATCH> --json` with the accepted tree checked out. Write each patch as a defect that the kept attempts could plausibly have introduced, and that the scoring check does not cover. Repeat `--broken` for more than one. The audit then passes only if the held-out check also fails on every broken version. Those runs use a throwaway checkout, so commit the audit files or name them by absolute path. When an audit misses a defect, extend the audit and run it again. Without `--broken`, report that the audit's sensitivity was not tested.
+
+Read the full baseline-to-best diff. Look for skipped work, input-specific shortcuts, cross-run cache reuse, removed behavior, and code moved into strings or data files. Check that the protected paths have an empty diff from the baseline.
 
 Report the baseline and final time or token count, the recorded multiplier or reduction, the goal and whether it was reached, the changes, the audit result, and any remaining limit. Claim a validated gain only when the status records a passing audit for the reported best commit.

@@ -60,8 +60,8 @@ export function positiveInteger(raw, fallback, name) {
   return value;
 }
 
-export function git(args, cwd) {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: MAX_OUTPUT_BYTES });
+export function git(args, cwd, env) {
+  const result = spawnSync('git', args, { cwd, env: { ...process.env, ...env }, encoding: 'utf8', maxBuffer: MAX_OUTPUT_BYTES });
   if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${(result.stderr || result.error?.message || '').trim()}`);
   return result.stdout;
 }
@@ -153,6 +153,11 @@ export function save(run) {
 /** Adds the claim to the stored run, because another `try` can finish while this one runs its commands. */
 export const recordClaim = (id, claim) => modifyJSON(join(storeDir(), `${id}.json`), (run) => {
   run.claims.push(claim);
+  return run;
+});
+
+export const recordRecheck = (id, index, recheck) => modifyJSON(join(storeDir(), `${id}.json`), (run) => {
+  run.claims[index].recheck = recheck;
   return run;
 });
 
