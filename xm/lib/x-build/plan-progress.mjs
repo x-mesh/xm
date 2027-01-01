@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { modifyJSON, readJSON, writeMD, exitFail } from './core.mjs';
 import { cmdMerge, isLaneTask, startLane, verifyLane } from './plan-lanes.mjs';
+import { schedule, unmet } from './plan-schedule.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -181,7 +182,7 @@ export function stateForPlan(records, task) {
 
 // A deferred task is not checked off, but its work is recorded: it waits for the plan-wide
 // commands, so it no longer counts as open and a consumer can go on.
-function settledForPlan(records, task) {
+export function settledForPlan(records, task) {
   return ['verified', 'deferred'].includes(stateForPlan(records, task));
 }
 
@@ -189,7 +190,10 @@ function cmdStart(args, json) {
   return loadSession(args).then((session) => {
     requireExecutable(session);
     const task = requireTask(session, args);
-    if (isLaneTask(session.plan, task, readProgress(session).tasks[task.id])) return startLane(session, task, json);
+    const records = readProgress(session).tasks;
+    const open = session.plan.execution?.lanes === true ? unmet(session.plan, records, task.id, stateForPlan) : [];
+    if (open.length) fail('task ' + task.id + ' cannot start: ' + open.join(', ') + ' of an earlier step ' + (open.length > 1 ? 'are' : 'is') + ' not verified; it needs their work or edits the same files, so verify them first');
+    if (isLaneTask(session.plan, task, records[task.id])) return startLane(session, task, json);
     const baselineHead = gitHead(session.root);
     const hashedNow = hashFiles(session.root, task.expected_files);
     modifyJSON(session.progressPath, (data) => {
@@ -454,12 +458,28 @@ async function cmdShow(args, json) {
   } else process.stdout.write(text);
 }
 
+async function cmdNext(args, json) {
+  const session = await loadSession(args);
+  requireExecutable(session);
+  const next = schedule(session.plan, readProgress(session).tasks, stateForPlan);
+  if (json) {
+    console.log(JSON.stringify({ plan_id: session.runId, ...next }, null, 2));
+    return;
+  }
+  if (next.done) console.log('Every task is verified.');
+  else {
+    console.log('Start now: ' + (next.start.join(', ') || 'none'));
+    console.log('Running: ' + (next.running.join(', ') || 'none'));
+  }
+}
+
 export async function cmdProgress(args = []) {
   const [sub, ...rest] = args;
   const json = rest.includes('--json');
   if (sub === 'start') return cmdStart(rest, json);
   if (sub === 'verify') return cmdVerify(rest, json);
+  if (sub === 'next') return cmdNext(rest, json);
   if (sub === 'show') return cmdShow(rest, json);
   if (sub === 'merge') return cmdMerge(rest, json);
-  return fail('Usage: xm build progress <start|verify|show|merge> --plan <run-id> [--task <id>] [--json]');
+  return fail('Usage: xm build progress <next|start|verify|show|merge> --plan <run-id> [--task <id>] [--json]');
 }

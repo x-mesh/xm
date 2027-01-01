@@ -270,7 +270,7 @@ That single line:
 1. Inspects relevant code, contracts, tests, and existing behavior
 2. Checks whether the requested method is justified, then chooses direct execution or x-plan Standard
 3. Produces a grounded PlanEnvelope and asks for approval when the planned route needs it
-4. Executes sequentially by default with native agents, then runs only validation relevant to the changed risk
+4. Executes with native agents, in parallel worktrees when the plan sets `execution.lanes` and sequentially by default otherwise, then runs only validation relevant to the changed risk
 
 Need a plan without execution? Use x-plan directly:
 ```bash
@@ -472,9 +472,9 @@ Verified repository facts, inferences, and decisions that are yours to make stay
 
 ### x-build
 
-x-build is the lean execution workflow around x-plan. It inspects repository evidence, hands planning to x-plan alone, runs native agents sequentially by default, and picks only the validation that directly observes a changed risk.
+x-build is the lean execution workflow around x-plan. It inspects repository evidence, hands planning to x-plan alone, runs native agents, and picks only the validation that directly observes a changed risk.
 
-If a plan fixes the interface between two tasks, it can list that dependency in `contract_deps` and put both tasks in one step. x-build starts those two tasks together. It verifies them after both tasks finish, and it verifies the dependency first.
+If a plan fixes the interface between two tasks, it can list that dependency in `contract_deps`. x-build then starts the two tasks together, and it verifies the dependency first.
 
 The default is adaptive, not plan-always. Bounded, independent, low-risk work takes the direct route — but only when deterministic gates already cover its failure modes. Shared, high-risk, or weakly observable work takes the planned route instead: x-plan Standard on the configured planner model, then the configured executor model once the plan succeeds. A missing or non-executable plan artifact stops it before Execute.
 
@@ -518,7 +518,11 @@ xm build progress show --plan <run-id>
 
 `verify` checks a task only if one of its expected files changed after `start` and each command that it runs exits 0. A task with `verify_commands` runs them, and the plan's `validation.commands` run with the last task left to verify. A task with no `verify_commands` runs the plan's `validation.commands`. If they fail while another task is still open, `verify` exits 0 and records the task as deferred. A task whose dependency is deferred is deferred too. A deferred task is not checked. It is checked when the plan's `validation.commands` pass, its own commands pass again, and one of its expected files still differs from `start`. If one of these conditions fails, the task stays deferred, and `verify` lists it under `still_deferred` with the reason. Each command has a limit of 120 seconds unless the plan sets `execution.command_timeout_seconds`. If a command of the task that `verify` was called for fails in any other case, `verify` exits 2 and records nothing for that task. `.xm/plan/<run-id>/progress.json` keeps the state, and `tasks.md` in the same directory shows it as a checklist. Do not edit these two files.
 
-A plan that sets `execution.lanes: true` runs each task of a step with two or more tasks in its own git worktree (a lane). Commit the work of the earlier steps first, because each lane starts from `HEAD`. `start` prints the lane path, and `verify` runs the task's `verify_commands` in the lane. Then run `xm build progress merge --plan <run-id> --task <id>` for one task at a time. `merge` refuses a lane that changed a file outside the task's `expected_files`. It commits the lane, merges it into the current branch, and runs the task's `verify_commands` again. If the merge has a conflict or a command fails, `merge` cancels the merge and exits 2. The other lanes can still merge.
+A plan that sets `execution.lanes: true` runs tasks in parallel. `xm build progress next --plan <run-id>` lists the tasks that can start now. A task can start when its dependencies are verified or deferred, and no unfinished earlier task lists the same file. It does not wait for the rest of an earlier step. A task can also start beside a dependency that it lists in `contract_deps`.
+
+Each task that can run beside another one gets its own git worktree (a lane). A task that always runs alone runs in the root. Commit its work, new files included, before you start a lane, because each lane starts from `HEAD`. `start` refuses a lane while that work is uncommitted, and refuses a task that `next` does not list because it still waits for another task. `start` prints the lane path, and `verify` runs the task's `verify_commands` in the lane. `verify` refuses a lane that changed a file outside the task's `expected_files`, and then merges the current root into the lane. For a task with `contract_deps`, it refuses until the dependency is verified or deferred.
+
+Run `xm build progress merge --plan <run-id> --task <id>` for one task at a time, then run `next` again. `merge` refuses a lane that changed a file outside the task's `expected_files`. It commits the lane, merges it into the current branch, and runs the task's `verify_commands` again. It skips this second run when the merged git tree, file modes and symbolic links included, is the tree that `verify` checked. An untracked file in the root also causes the second run. Ignored files are not compared. If the merge has a conflict or a command fails, `merge` cancels the merge and exits 2. The other lanes can still merge.
 
 `xm build plan` delegates to the same x-plan entry point and is deprecated. `xm build legacy-plan` retains the former PRD/task/phase planner for explicit compatibility use.
 
@@ -1542,7 +1546,7 @@ Each plugin's thinking principles feed the next one. What gets caught in review 
 **Example: building a payment API**
 1. `x-probe` challenges whether the requested payment flow is justified.
 2. `x-plan` inspects the repository and records one executable PlanEnvelope.
-3. `x-build` executes the approved plan sequentially by default with native agents.
+3. `x-build` executes the approved plan with native agents: in parallel worktrees when the plan sets `execution.lanes`, sequentially by default otherwise.
 4. The workflow runs only checks that observe identified risks; `x-review` is used when the diff warrants review.
 5. `x-solver` diagnoses failures from a known-good baseline, and `x-humble` records reusable lessons.
 
@@ -1554,7 +1558,7 @@ x-probe → premise validation
      ↓
 x-plan → repository evidence + PlanEnvelope
      ↓
-x-build → native execution (sequential by default)
+x-build → native execution (parallel lanes, or sequential by default)
      ↓
 selected test/lint/build/review for named risks
      ↓
@@ -1632,7 +1636,7 @@ x-build Skill → native agents → selected validation
 ```
 
 - **x-plan**: The sole planning engine. It persists readable plans and validated PlanEnvelope artifacts under `.xm/plan/`.
-- **x-build Skill**: The default execution workflow. It uses native agents, sequential execution, and validation chosen from concrete risk.
+- **x-build Skill**: The default execution workflow. It uses native agents, parallel lanes when the plan allows them, and validation chosen from concrete risk.
 - **x-build CLI**: Compatibility surface for explicit phase/task/worktree commands. Those commands persist state under `.xm/build/`.
 - **Persistent Server**: Bun HTTP server caches CLI calls for fast repeated responses. AsyncLocalStorage for per-request isolation.
 - **Bundle sync**: `scripts/sync-bundle.sh` enforces standalone ↔ bundle file synchronization.
