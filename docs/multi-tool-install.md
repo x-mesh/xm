@@ -123,7 +123,7 @@ codex plugin add xm@<marketplace-printed-by-installer>
 
 # global (recommended for Codex)
 node xm/lib/install/install-cli.mjs --target codex --global
-codex plugin add xm@<marketplace-printed-by-installer>
+codex plugin add "xm@$(node -p 'require(process.env.HOME + "/.agents/plugins/marketplace.json").name')"
 
 # enable hooks (one-time)
 codex features enable hooks
