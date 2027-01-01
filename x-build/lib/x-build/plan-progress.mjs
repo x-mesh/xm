@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { modifyJSON, readJSON, writeMD, exitFail } from './cli-io.mjs';
-import { cmdMerge, isLaneTask, startLane, verifyLane } from './plan-lanes.mjs';
+import { cmdMerge, enterStart, isLaneTask, startLane, verifyLane } from './plan-lanes.mjs';
 import { schedule, unmet } from './plan-schedule.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -194,6 +194,8 @@ function cmdStart(args, json) {
     const open = session.plan.execution?.lanes === true ? unmet(session.plan, records, task.id, stateForPlan) : [];
     if (open.length) fail('task ' + task.id + ' cannot start: ' + open.join(', ') + ' of an earlier step ' + (open.length > 1 ? 'are' : 'is') + ' not verified; it needs their work or edits the same files, so verify them first');
     if (isLaneTask(session.plan, task, records[task.id])) return startLane(session, task, json);
+    // The exit handler ends this on every path; nothing after it waits for a merge.
+    if (session.plan.execution?.lanes === true) enterStart(session, task);
     const baselineHead = gitHead(session.root);
     const hashedNow = hashFiles(session.root, task.expected_files);
     modifyJSON(session.progressPath, (data) => {

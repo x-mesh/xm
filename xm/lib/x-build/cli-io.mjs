@@ -3,9 +3,9 @@
  * re-exports it, so that `xm build progress` starts without loading core.mjs.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
-import { withFileLock, writeJSONAtomic } from './json-file.mjs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
+import { withFileLock, writeFileAtomic, writeJSONAtomic } from './json-file.mjs';
 
 // ── CLI exit / library mode ──────────────────────────────────────────
 // exitFail() replaces bare `process.exit(1)` in command/guard functions.
@@ -86,8 +86,5 @@ export function modifyJSON(path, mutator) {
 }
 
 export function writeMD(path, content) {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = path + '.tmp';
-  writeFileSync(tmp, content, 'utf8');
-  renameSync(tmp, path);
+  writeFileAtomic(path, content);
 }
