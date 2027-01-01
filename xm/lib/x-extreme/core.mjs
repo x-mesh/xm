@@ -156,6 +156,11 @@ export const recordClaim = (id, claim) => modifyJSON(join(storeDir(), `${id}.jso
   return run;
 });
 
+export const recordRecheck = (id, index, recheck) => modifyJSON(join(storeDir(), `${id}.json`), (run) => {
+  run.claims[index].recheck = recheck;
+  return run;
+});
+
 export function load(id, modes) {
   const dir = storeDir();
   const latest = existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith('.json')).sort().at(-1) : undefined;

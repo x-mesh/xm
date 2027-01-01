@@ -198,6 +198,46 @@ describe('xm extreme', () => {
   });
 });
 
+describe('audit --broken', () => {
+  const broken = (text) => {
+    writeFileSync(join(repo, 'work.js'), text);
+    const patch = git('diff') + '\n';
+    git('checkout', '--', 'work.js');
+    writeFileSync(join(repo, '.xm', 'broken.patch'), patch);
+    return '.xm/broken.patch';
+  };
+  const audit = (cmd, patch) => xme('audit', '--cmd', cmd, '--broken', patch);
+
+  test('passes only when the audit fails on the broken version', () => {
+    init('--runs', '1');
+    const patch = broken(work(0, 'wrong'));
+    const blind = audit('mkdir -p .xm && node work.js && test -f .xm/out', patch);
+    expect(blind).toMatchObject({ code: 3, json: { audit: 'failed' } });
+    expect(blind.json.audit_result.error).toContain('passes on the broken version .xm/broken.patch');
+    const sees = audit('mkdir -p .xm && node work.js && grep -q right .xm/out', patch);
+    expect(sees).toMatchObject({ code: 0, json: { audit: 'passed', audit_result: { broken: [patch] } } });
+    expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+  }, 20_000);
+
+  test('an audit that cannot run in a clean checkout does not count as one that saw the defect', () => {
+    init('--runs', '1');
+    writeFileSync(join(repo, '.xm', 'audit.js'), '');
+    const result = audit('node .xm/audit.js', broken(work(0, 'wrong')));
+    expect(result.code).toBe(3);
+    expect(result.json.audit_result.error).toContain('fails in a clean checkout');
+  }, 20_000);
+
+  test('refuses a patch that breaks a protected path instead of the implementation', () => {
+    init('--runs', '1');
+    writeFileSync(join(repo, 'check.js'), 'process.exit(1);\n');
+    writeFileSync(join(repo, '.xm', 'broken.patch'), git('diff') + '\n');
+    git('checkout', '--', 'check.js');
+    const result = audit('true', '.xm/broken.patch');
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('edits the checker check.js');
+  }, 20_000);
+});
+
 describe('smaller', () => {
   const start = () => xme('init', '--mode', 'smaller', '--target', 'app', '--goal', '50%', '--scope', 'app.js', '--check', 'node check.js', '--protect', 'check.js');
   const long = 'const a = 1;\nconst b = 2;\nconst c = a + b;\nmodule.exports = c;\n';
@@ -306,6 +346,53 @@ describe('break', () => {
     expect(claim('cd .xm && node stress')).toBe('unconfirmed');
     writeFileSync(join(repo, '.xm', 'stress.js'), "throw new Error('LOST');\n");
     expect(claim('node .xm/stress.js')).toBe('reproduced');
+  }, 20_000);
+});
+
+describe('recheck', () => {
+  const attempt = (claim, stress, control = 'true') => xme('try', '--claim', claim, '--stress', stress, '--control', control, '--expect', 'LOST', '--runs', '3');
+  const setup = () => {
+    commit({ 'a.txt': 'LOST\n', 'b.txt': 'LOST\n' });
+    return xme('open', '--mode', 'break', '--target', 'app').json.id;
+  };
+
+  test('tells a fixed claim from one that still fails, and leaves the other claims alone', () => {
+    setup();
+    // A line that a named file holds does not count as the symptom, so this prints another one.
+    const shows = (file) => `grep -q LOST ${file} && { echo saw LO''ST; exit 1; }; true`;
+    expect(attempt('a', shows('a.txt')).code).toBe(0);
+    expect(attempt('b', shows('b.txt')).code).toBe(0);
+    expect(attempt('never', 'true').code).toBe(3);
+    commit({ 'a.txt': 'kept\n' }, 'fix a');
+    const first = xme('recheck');
+    expect(first.code).toBe(3);
+    expect(first.json.rechecked.map(({ claim, verdict }) => [claim, verdict])).toEqual([['a', 'fixed'], ['b', 'still_failing']]);
+    expect(first.json).toMatchObject({ claims: 3, verdicts: { reproduced: 2, unconfirmed: 1 }, rechecks: { fixed: 1, still_failing: 1 } });
+    commit({ 'b.txt': 'kept\n' }, 'fix b');
+    expect(xme('recheck', '--claim', 'b')).toMatchObject({ code: 0, json: { rechecks: { fixed: 2 } } });
+    expect(spawnSync('node', [CLI, 'status'], { cwd: repo, encoding: 'utf8' }).stdout).toContain('2 reproduced, 1 unconfirmed; rechecked: 2 fixed');
+    const history = xme('status').json.history;
+    expect(history[1].recheck).toMatchObject({ verdict: 'fixed', commit: git('rev-parse', 'HEAD'), runs: 3, hits: 0 });
+    expect(history[1].verdict).toBe('reproduced');
+  }, 20_000);
+
+  test('another failure or a failed control is not a fix', () => {
+    setup();
+    const shows = (file) => `grep -q LOST ${file} && { echo saw LO''ST; exit 1; }; grep -q kept ${file}`;
+    attempt('other', shows('a.txt'));
+    attempt('control', shows('b.txt'), '! grep -q gone b.txt');
+    commit({ 'a.txt': 'crash\n', 'b.txt': 'gone\n' }, 'bad fix');
+    const result = xme('recheck');
+    expect(result.code).toBe(3);
+    expect(result.json.rechecked.map(({ verdict }) => verdict)).toEqual(['inconclusive', 'inconclusive']);
+  }, 20_000);
+
+  test('needs a new commit and a reproduced claim', () => {
+    setup();
+    expect(xme('recheck').stderr).toContain('no reproduced claim');
+    attempt('a', "echo LO''ST; exit 1");
+    expect(xme('recheck').stderr).toContain('commit the fix first');
+    expect(xme('recheck', '--claim', 'z').stderr).toContain('no reproduced claim');
   }, 20_000);
 });
 

@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { isMainModule } from './is-main-module.mjs';
 import { countTokens, tokensGainedOutside } from './x-extreme/count.mjs';
 import { DEFAULT_TIMEOUT_MS, UsageError, changedSince, cleanHead, git, load, newId, parseArgs, positiveInteger, required, requireIgnoredStore, runShell, save, unwindOnSignals } from './x-extreme/core.mjs';
-import { EVIDENCE_MODES, open, printEvidence, summarizeEvidence, tryClaim } from './x-extreme/evidence.mjs';
+import { EVIDENCE_MODES, applyBroken, inCheckout, open, printEvidence, recheck, summarizeEvidence, tryClaim } from './x-extreme/evidence.mjs';
 
 export const STALL_LIMIT = 3;
 const MIN_GAIN = 0.03;
@@ -27,7 +27,9 @@ Measured modes: a score, committed attempts, keep or revert
   init --mode smaller --target TEXT --goal 50% --scope PATH --check CMD --protect PATH
        [--exclude PATH] [--timeout-ms N]     Freeze the yardstick and count the code tokens
   measure --note TEXT [--id ID]        Score the committed attempt and decide keep or revert
-  audit --cmd CMD [--id ID]            Run the held-out check against the best commit
+  audit --cmd CMD [--broken PATCH] [--id ID]
+                                       Run the held-out check against the best commit; with
+                                       --broken it must also fail on that broken version
 
 Evidence modes: a claim, commands that test it, a verdict
   open --mode break|bugs|prove --target TEXT [--case FIX_COMMIT ...]
@@ -35,12 +37,14 @@ Evidence modes: a claim, commands that test it, a verdict
        bugs:  --case FIX_COMMIT --tests PATH --cmd CMD --expect TEXT
        prove: --claim TEXT --domain N --cmd CMD --checker PATH --broken PATCH
        [--timeout-ms N] [--id ID]
+  recheck [--claim TEXT] [--id ID]     break: run the reproduced claims again after a fix
 
   status [--id ID]                     Show the attempts or claims and their verdicts
 
 --protect, --scope, --exclude, --case, --tests, --checker, and --broken repeat. All commands
-accept --json. Exit codes: 0 ok, keep, or a claim settled by evidence; 1 error; 2 usage;
-3 revert, failed audit, or a claim without enough evidence.
+accept --json. Exit codes: 0 ok, keep, a claim settled by evidence, or every rechecked
+claim fixed; 1 error; 2 usage; 3 revert, failed audit, a claim without enough evidence, or a
+rechecked claim that is not fixed.
 `;
 
 export function median(values) {
@@ -211,8 +215,23 @@ async function measure(args) {
   return { code: attempt.verdict === 'keep' ? 0 : 3, result: { attempt, ...revert, ...summarize(run) } };
 }
 
+/** An audit that also passes on a broken version would not have seen that defect in the attempts. */
+async function auditSensitivity(run, { cmd, broken }, head) {
+  const inClean = await inCheckout(head, (dir) => runShell(cmd, run.timeout_ms, dir));
+  if (!inClean.ok) return `the audit fails in a clean checkout, so its failure on a broken version would say nothing; use committed files or absolute paths: ${inClean.error}`;
+  const protectedFiles = new Set(git(['ls-files', '-z', '--full-name', '--', ...run.protect]).split('\0').filter(Boolean));
+  for (const patch of broken) {
+    const missed = await inCheckout(head, async (dir) => {
+      applyBroken(patch, dir, protectedFiles);
+      return (await runShell(cmd, run.timeout_ms, dir)).ok;
+    });
+    if (missed) return `the audit passes on the broken version ${patch}, so it does not see that defect`;
+  }
+  return null;
+}
+
 async function audit(args) {
-  const flags = parseArgs(args, ['cmd', 'id', 'json']);
+  const flags = parseArgs(args, ['cmd', 'broken', 'id', 'json']);
   required(flags, ['cmd']);
   const run = load(flags.id, MEASURED_MODES);
   if ([run.check, run.measure].some((used) => used?.trim() === flags.cmd.trim())) throw new UsageError('the audit needs a check that the attempts were not scored with');
@@ -220,8 +239,8 @@ async function audit(args) {
   // After a revert HEAD is a new commit with the best commit's tree, so compare trees, not ids.
   if (git(['rev-parse', 'HEAD^{tree}']) !== git(['rev-parse', `${run.best.commit}^{tree}`])) throw new Error(`HEAD does not match the best commit ${run.best.commit}; revert the rejected attempts first`);
   const checked = await runShell(flags.cmd, run.timeout_ms);
-  const error = checked.ok ? changedSince(head) : checked.error;
-  run.audit = { commit: run.best.commit, cmd: flags.cmd, ok: !error, ...(error ? { error } : {}) };
+  const error = (checked.ok ? changedSince(head) : checked.error) ?? (flags.broken.length ? await auditSensitivity(run, flags, head) : null);
+  run.audit = { commit: run.best.commit, cmd: flags.cmd, ...(flags.broken.length ? { broken: flags.broken } : {}), ok: !error, ...(error ? { error } : {}) };
   save(run);
   return { code: error ? 3 : 0, result: { audit_result: run.audit, ...summarize(run) } };
 }
@@ -246,7 +265,7 @@ function print(result) {
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
-const COMMANDS = { init, measure, audit, open, try: tryClaim, status };
+const COMMANDS = { init, measure, audit, open, try: tryClaim, recheck, status };
 
 if (isMainModule(import.meta.url)) {
   const [name, ...args] = process.argv.slice(2);

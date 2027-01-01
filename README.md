@@ -847,10 +847,12 @@ Use `/xm:what-if` without arguments to get at least six challenges to choose fro
 /xm:what-if bugs src/parser                  # turn past bug fixes into property tests
 /xm:what-if prove "every plan order respects its dependencies"
 xm what-if status                            # attempts or claims with their verdicts
+xm what-if recheck                           # after a fix, run the reproduced claims again
 ```
 
-- `faster` and `smaller` score one commit at a time. An attempt stays only if the score improves and your check passes. A held-out check then audits the best commit.
+- `faster` and `smaller` score one commit at a time. An attempt stays only if the score improves and your check passes. A held-out check then audits the best commit. With `--broken PATCH`, the audit passes only if the check also fails on that deliberately broken version.
 - `break`, `bugs`, and `prove` test one claim at a time. A claim without enough evidence stays unconfirmed. `proved` covers only the finite domain that you state.
+- After you commit a fix, `xm what-if recheck` repeats the recorded commands of each reproduced `break` claim. It records `fixed`, `still_failing`, or `inconclusive`.
 
 Add `.xm/` to `.gitignore` and work on a dedicated branch or worktree. The commands refuse uncommitted changes.
 
