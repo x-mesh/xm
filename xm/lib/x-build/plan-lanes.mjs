@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { exitFail, modifyJSON } from './core.mjs';
+import { exitFail, modifyJSON } from './cli-io.mjs';
 import {
   VERIFY_FAILED, fail, gitHead, hashFiles, loadSession, ownCommands, readProgress, recordVerification,
   requireExecutable, requireTask, runCommand, settledForPlan, taskHash, writeTasks,
