@@ -219,10 +219,9 @@ async function measure(args) {
 async function auditSensitivity(run, { cmd, broken }, head) {
   const inClean = await inCheckout(head, (dir) => runShell(cmd, run.timeout_ms, dir));
   if (!inClean.ok) return `the audit fails in a clean checkout, so its failure on a broken version would say nothing; use committed files or absolute paths: ${inClean.error}`;
-  const protectedFiles = new Set(git(['ls-files', '-z', '--full-name', '--', ...run.protect]).split('\0').filter(Boolean));
   for (const patch of broken) {
     const missed = await inCheckout(head, async (dir) => {
-      applyBroken(patch, dir, protectedFiles);
+      applyBroken(patch, dir, run.protect);
       return (await runShell(cmd, run.timeout_ms, dir)).ok;
     });
     if (missed) return `the audit passes on the broken version ${patch}, so it does not see that defect`;

@@ -206,7 +206,7 @@ describe('audit --broken', () => {
     writeFileSync(join(repo, '.xm', 'broken.patch'), patch);
     return '.xm/broken.patch';
   };
-  const audit = (cmd, patch) => xme('audit', '--cmd', cmd, '--broken', patch);
+  const audit = (cmd, ...patches) => xme('audit', '--cmd', cmd, ...patches.flatMap((patch) => ['--broken', patch]));
 
   test('passes only when the audit fails on the broken version', () => {
     init('--runs', '1');
@@ -217,6 +217,32 @@ describe('audit --broken', () => {
     const sees = audit('mkdir -p .xm && node work.js && grep -q right .xm/out', patch);
     expect(sees).toMatchObject({ code: 0, json: { audit: 'passed', audit_result: { broken: [patch] } } });
     expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+  }, 20_000);
+
+  test('every broken version has to fail the audit', () => {
+    init('--runs', '1');
+    const seen = broken(work(0, 'wrong'));
+    const missed = '.xm/missed.patch';
+    const text = readFileSync(join(repo, seen), 'utf8');
+    writeFileSync(join(repo, missed), text.replace("'wrong'", "'right!'"));
+    const result = audit('mkdir -p .xm && node work.js && ! grep -q wrong .xm/out', seen, missed);
+    expect(result.code).toBe(3);
+    expect(result.json.audit_result.error).toContain(`passes on the broken version ${missed}`);
+  }, 20_000);
+
+  test('refuses a patch that adds a file under a protected directory, also from a subdirectory', () => {
+    mkdirSync(join(repo, 'sub', 'guard'), { recursive: true });
+    commit({ 'sub/guard/a.txt': 'a\n' });
+    const inSub = (...args) => spawnSync('node', [CLI, ...args, '--json'], { cwd: join(repo, 'sub'), encoding: 'utf8' });
+    expect(inSub('init', '--target', 'w', '--goal', '2x', '--measure', 'true', '--check', 'true ', '--protect', 'guard', '--runs', '1').status).toBe(0);
+    writeFileSync(join(repo, 'sub', 'guard', 'stop'), 'x\n');
+    git('add', '-N', 'sub/guard/stop');
+    writeFileSync(join(repo, '.xm', 'broken.patch'), git('diff') + '\n');
+    git('rm', '-qf', '--cached', 'sub/guard/stop');
+    rmSync(join(repo, 'sub', 'guard', 'stop'));
+    const result = inSub('audit', '--cmd', 'test ! -e guard/stop && test ! -e sub/guard/stop', '--broken', join(repo, '.xm', 'broken.patch'));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('edits the checker sub/guard/stop');
   }, 20_000);
 
   test('an audit that cannot run in a clean checkout does not count as one that saw the defect', () => {
@@ -369,11 +395,34 @@ describe('recheck', () => {
     expect(first.json.rechecked.map(({ claim, verdict }) => [claim, verdict])).toEqual([['a', 'fixed'], ['b', 'still_failing']]);
     expect(first.json).toMatchObject({ claims: 3, verdicts: { reproduced: 2, unconfirmed: 1 }, rechecks: { fixed: 1, still_failing: 1 } });
     commit({ 'b.txt': 'kept\n' }, 'fix b');
-    expect(xme('recheck', '--claim', 'b')).toMatchObject({ code: 0, json: { rechecks: { fixed: 2 } } });
-    expect(spawnSync('node', [CLI, 'status'], { cwd: repo, encoding: 'utf8' }).stdout).toContain('2 reproduced, 1 unconfirmed; rechecked: 2 fixed');
+    expect(xme('recheck', '--claim', 'b')).toMatchObject({ code: 0, json: { rechecks: { fixed: 1, outdated: 1 } } });
+    expect(spawnSync('node', [CLI, 'status'], { cwd: repo, encoding: 'utf8' }).stdout).toContain('2 reproduced, 1 unconfirmed; rechecked: 1 outdated, 1 fixed');
     const history = xme('status').json.history;
     expect(history[1].recheck).toMatchObject({ verdict: 'fixed', commit: git('rev-parse', 'HEAD'), runs: 3, hits: 0 });
     expect(history[1].verdict).toBe('reproduced');
+  }, 20_000);
+
+  test('claims with the same text and other commands are all run again, and early stops report the real count', () => {
+    setup();
+    const shows = (file) => `grep -q LOST ${file} && { echo saw LO''ST; exit 1; }; true`;
+    attempt('same', shows('a.txt'));
+    attempt('same', shows('b.txt'));
+    attempt('same', shows('b.txt'));
+    commit({ 'b.txt': 'kept\n' }, 'fix b only');
+    const result = xme('recheck');
+    expect(result.code).toBe(3);
+    expect(result.json.rechecked.map(({ verdict, runs }) => [verdict, runs])).toEqual([['still_failing', 1], ['fixed', 3]]);
+  }, 20_000);
+
+  test('a verdict from another commit is not counted as the current state', () => {
+    setup();
+    const shows = (file) => `grep -q LOST ${file} && { echo saw LO''ST; exit 1; }; true`;
+    attempt('a', shows('a.txt'));
+    attempt('b', shows('b.txt'));
+    commit({ 'a.txt': 'kept\n' }, 'fix a');
+    expect(xme('recheck', '--claim', 'a').json.rechecks).toEqual({ fixed: 1 });
+    commit({ 'a.txt': 'LOST\n', 'b.txt': 'kept\n' }, 'fix b, break a');
+    expect(xme('recheck', '--claim', 'b').json.rechecks).toEqual({ fixed: 1, outdated: 1 });
   }, 20_000);
 
   test('another failure or a failed control is not a fix', () => {
