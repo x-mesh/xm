@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { buildRoot } from './root.mjs';
@@ -82,9 +82,26 @@ function createLocalJSON(path, value) {
   }
 }
 
+const UNHASHED = 'unhashed:';
+
+// git status also lists a nested repository, a changed submodule, a symlink to a directory, and a
+// file this user cannot read. An UNHASHED value lets verify report such a path, but it stays the
+// same when the content changes, so it must never count as a baseline or as finished work.
 function sha256File(path) {
   if (!existsSync(path)) return null;
-  return createHash('sha256').update(readFileSync(path)).digest('hex');
+  const stat = statSync(path);
+  if (stat.isDirectory()) return lstatSync(path).isSymbolicLink() ? `symlink:${readlinkSync(path)}` : `${UNHASHED}directory`;
+  if (!stat.isFile()) return `${UNHASHED}special file`;
+  try {
+    return createHash('sha256').update(readFileSync(path)).digest('hex');
+  } catch (error) {
+    if (error?.code === 'EACCES' || error?.code === 'EPERM') return `${UNHASHED}unreadable`;
+    throw error;
+  }
+}
+
+function unhashedFiles(hashes) {
+  return Object.keys(hashes).filter((file) => hashes[file]?.startsWith(UNHASHED));
 }
 
 function safeRelativeFile(cwd, file) {
@@ -677,6 +694,12 @@ function createStartLease(input, { cwd, decision, previousLease, fallback }) {
   const baselineHead = gitHead(cwd);
   const baselineDirtyHashes = hashMap(cwd, baselineDirty);
   const baselineHashes = hashMap(cwd, expectedFiles);
+  const startHashes = { ...baselineDirtyHashes, ...baselineHashes };
+  const unhashed = unhashedFiles(startHashes);
+  if (unhashed.length) {
+    const named = unhashed.map((file) => `${file} (${startHashes[file].slice(UNHASHED.length)})`);
+    throw new Error(`route start cannot record the content of: ${named.join(', ')}. Declare single readable files, and move, ignore, or restore the other paths, then start again`);
+  }
   // Each gate runs once on the untouched tree so the receipt can name the gates that already
   // passed and so did not observe the change. This happens before started_at is stamped: the
   // route comparison reads the duration, and the baseline pass is not part of the work. A
@@ -689,7 +712,7 @@ function createStartLease(input, { cwd, decision, previousLease, fallback }) {
   // exists and leave the files as they are, so the user can see what the gate wrote.
   if (!fallback) {
     const changed = new Set(gitStatus(cwd).filter((file) => !baselineDirty.includes(file)));
-    for (const [file, hash] of Object.entries({ ...baselineDirtyHashes, ...baselineHashes })) {
+    for (const [file, hash] of Object.entries(startHashes)) {
       if (sha256File(resolve(cwd, file)) !== hash) changed.add(file);
     }
     if (changed.size) {
@@ -766,7 +789,7 @@ export function verifyAdaptiveRun(input) {
   const changedExpectedFiles = lease.expected_files.filter((file) => lease.baseline_hashes[file] !== finalHashes[file]);
   const headChanged = gitHead(lease.cwd) !== lease.baseline_head;
   const passed = !headChanged && unexpectedFiles.length === 0 && baselineDirtyChanged.length === 0
-    && changedExpectedFiles.length > 0 && gates.every((gate) => gate.passed);
+    && changedExpectedFiles.length > 0 && !unhashedFiles(finalHashes).length && gates.every((gate) => gate.passed);
   const receipt = {
     schema: 1, decision_id: lease.decision_id, task_class: lease.task_class, selected_route: lease.selected_route,
     baseline_head: lease.baseline_head, head_changed: headChanged, expected_files: lease.expected_files, changed_files: changedFiles,
@@ -869,7 +892,7 @@ export function adaptiveRunStatus(decisionId = null, nowMs = Date.now()) {
 
 function onlyUndeclaredFailure(receipt) {
   return receipt.head_changed === false && !receipt.baseline_dirty_changed?.length && receipt.changed_expected_files?.length > 0
-    && receipt.unexpected_files?.length > 0 && Array.isArray(receipt.gates) && receipt.gates.every((gate) => gate.passed);
+    && receipt.unexpected_files?.length > 0 && !unhashedFiles(receipt.final_hashes || {}).length && Array.isArray(receipt.gates) && receipt.gates.every((gate) => gate.passed);
 }
 
 // A planned run whose gates all passed but that also changed files outside its declaration
