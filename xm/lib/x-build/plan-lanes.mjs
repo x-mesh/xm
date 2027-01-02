@@ -1,6 +1,6 @@
 /** Lane mode of `xm build progress`: each task that can run beside another one runs in its own git worktree, and the root merges the lanes one at a time. */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { exitFail, modifyJSON } from './cli-io.mjs';
 import { sleepSync } from './json-file.mjs';
@@ -13,6 +13,7 @@ import { runsInLane } from './plan-schedule.mjs';
 const LANE_STATES = ['in_progress', 'lane_verified', 'merge_conflict'];
 // A merge that runs commands in the root can take minutes, so a start gives up early and names
 // it. A start only creates a worktree, so a merge waits long enough for a large checkout.
+const NO_HARD_LINKS = ['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS'];
 const START_WAITS_MS = 5_000;
 const MERGE_WAITS_MS = 30_000;
 // A killed start leaves its file, and its pid can go to another process. No start runs this long.
@@ -139,10 +140,10 @@ export function waitForMerge(session, task) {
   const deadline = Date.now() + START_WAITS_MS;
   for (;;) {
     writeFileSync(path, '');
-    const pid = mergeLockHolder(session);
-    if (!pidAlive(pid)) break;
+    const pid = runningMerge(session);
+    if (!pid) break;
     leave();
-    if (Date.now() >= deadline) fail('task ' + task.id + ' cannot start: `xm build progress merge` is running (pid ' + pid + ') and changes the repository root; run `' + progressCommand(session, 'start', task) + '` again when it ends');
+    if (Date.now() >= deadline) fail('task ' + task.id + ' cannot start: `xm build progress merge` is running (pid ' + pid + ') and changes the repository root; run `' + progressCommand(session, 'start', task) + '` again when it ends. If that process is not a merge, remove ' + join(session.dir, 'merge.lock'));
     sleepSync(50);
   }
   // This start was sent for the lane, and that lane is gone.
@@ -329,26 +330,67 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
 
-function mergeLockHolder(session) {
-  try { return Number.parseInt(readFileSync(join(session.dir, 'merge.lock'), 'utf8'), 10); } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+// When the process started, in a form that stays the same while it runs, or null when the system
+// does not tell. Linux derives the date that ps prints from the wall clock, so a clock change
+// would alter it there; the boot id and the start tick do not change.
+function processStart(pid) {
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
+      const startTick = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+      return startTick ? readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() + ' ' + startTick : null;
+    } catch { return null; }
+  }
+  const shown = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000, env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } });
+  return shown.status === 0 ? shown.stdout.trim() || null : null;
+}
+
+// The pid of the merge that holds the lock, or null. The pid of a killed merge can go to another
+// process, which has another start. A start that is missing or cannot be read counts as held: a
+// merge has no time limit, and a second one must never run beside it.
+function runningMerge(session) {
+  let content;
+  try { content = readFileSync(join(session.dir, 'merge.lock'), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+  const [first, recorded] = content.split('\n');
+  const pid = Number.parseInt(first, 10);
+  if (!pidAlive(pid)) return null;
+  const actual = recorded ? processStart(pid) : null;
+  return actual && actual !== recorded ? null : pid;
 }
 
 // Two merges at once would interleave in the root's index and working tree, so the root merges
-// one lane at a time. The lock holds the pid: a lock whose process has died is taken over.
+// one lane at a time. The lock holds the pid and the start of its process: a lock whose process
+// has ended is taken over.
 // fail() ends the process, so the lock is also released from an exit handler.
 function takeMergeLock(session) {
   const path = join(session.dir, 'merge.lock');
+  const start = processStart(process.pid);
+  const own = process.pid + (start ? '\n' + start : '');
+  // The link makes the lock appear with its content. Another merge would take an empty lock for
+  // one whose process has ended.
   const take = (file = path) => {
-    try { writeFileSync(file, String(process.pid), { flag: 'wx' }); return true; } catch (error) {
+    const written = file + '.' + process.pid;
+    // A killed merge with this pid can leave this name as a second link to the lock itself.
+    rmSync(written, { force: true });
+    writeFileSync(written, own);
+    try {
+      try { linkSync(written, file); } catch (error) {
+        // exFAT and some network file systems have no hard links.
+        if (!NO_HARD_LINKS.includes(error.code)) throw error;
+        writeFileSync(file, own, { flag: 'wx' });
+      }
+      return true;
+    } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       return false;
+    } finally {
+      rmSync(written, { force: true });
     }
   };
-  const holder = () => mergeLockHolder(session);
-  const busy = (pid) => fail('another `xm build progress merge` holds ' + path + ' (pid ' + pid + '); wait for it to finish, then run merge again');
+  const busy = (pid) => fail('another `xm build progress merge` holds ' + path + ' (pid ' + pid + '); wait for it to finish, then run merge again. If that process is not a merge, remove ' + path);
   if (!take()) {
-    const stale = holder();
-    if (pidAlive(stale)) busy(stale);
+    const running = runningMerge(session);
+    if (running) busy(running);
     // Two merges can find the same dead lock. Only the one that holds the takeover file removes
     // it, after it reads the lock again: otherwise one of them could remove the lock the other
     // has just taken, and both would merge at once.
@@ -356,20 +398,19 @@ function takeMergeLock(session) {
     if (!take(takeover)) fail('another `xm build progress merge` is replacing the stale lock ' + path + '; run merge again. If no merge is running, remove ' + takeover);
     // fail() exits the process without running finally blocks, so the takeover file is removed
     // before any refusal.
-    const current = holder();
-    const live = current !== stale && pidAlive(current);
+    const live = runningMerge(session);
     let taken = false;
     if (!live) {
       try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       taken = take();
     }
     try { unlinkSync(takeover); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (live) busy(current);
+    if (live) busy(live);
     if (!taken) fail('another `xm build progress merge` took ' + path + ' while its stale lock was replaced; run merge again');
   }
   const release = () => {
     try {
-      if (readFileSync(path, 'utf8') === String(process.pid)) unlinkSync(path);
+      if (readFileSync(path, 'utf8') === own) unlinkSync(path);
     } catch (error) {
       if (error.code !== 'ENOENT') console.error('could not remove ' + path + ': ' + error.message);
     }
