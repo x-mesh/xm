@@ -218,6 +218,35 @@ describe('xm inbox sent and pending --session-hook', () => {
     'toss', 'receiver', 'title', '--command', 'c', '--output', 'o', '--fix', 'f', '--remote', '--json',
   ], { home, cwd }).stdout);
 
+  test('remote-status records the delivery pin it saw, so a closed toss stops being reported as undelivered', () => {
+    withSender(({ home, sender }) => {
+      const outbox = join(sender, '.xm', 'outbox');
+      const itemPath = join(outbox, `${TOSS_ID}.json`);
+      const pinsPath = join(home, 'pins.json');
+      const delivery = { id: 'pin-d', status: 'completed', tags: ['inbox', TOSS_ID], content: `${TOSS_ID} — t · memory mem-1` };
+      const resolved = { id: 'pin-r', status: 'completed', tags: ['inbox-state', TOSS_ID], content: `inbox-state resolved · ${TOSS_ID} · mac-b · 2026-12-10T01:00:00.000Z` };
+      const cli = (...args) => runCli(args, { home, cwd: sender });
+      const read = () => JSON.parse(readFileSync(itemPath, 'utf8'));
+      mkdirSync(outbox, { recursive: true });
+      writeFileSync(itemPath, JSON.stringify(body({ status: 'delivered', mem_mesh: { memory_id: 'mem-1' } })));
+
+      writeFileSync(pinsPath, JSON.stringify([{ pins: [resolved] }]));
+      expect(cli('remote-status', TOSS_ID, '--pins-file', pinsPath).status).toBe(0);
+      expect(read().mem_mesh).toEqual({ memory_id: 'mem-1' });
+
+      writeFileSync(pinsPath, JSON.stringify([{ pins: [delivery, resolved] }]));
+      const seen = JSON.parse(cli('remote-status', TOSS_ID, '--pins-file', pinsPath, '--json').stdout);
+      expect(seen).toMatchObject({ state: 'resolved', recorded_pin_id: 'pin-d' });
+      expect(read()).toMatchObject({ status: 'delivered', mem_mesh: { memory_id: 'mem-1', pin_id: 'pin-d' } });
+      expect(read().receipt).toBeUndefined();
+      expect(cli('pending', '--session-hook').stdout).toBe('');
+
+      writeFileSync(pinsPath, JSON.stringify([{ pins: [{ ...delivery, id: 'pin-later' }] }]));
+      expect(JSON.parse(cli('remote-status', TOSS_ID, '--pins-file', pinsPath, '--json').stdout).recorded_pin_id).toBeUndefined();
+      expect(read().mem_mesh.pin_id).toBe('pin-d');
+    });
+  });
+
   test('sent lists delivered and undelivered items', () => {
     withSender(({ home, sender }) => {
       const one = toss(home, sender);

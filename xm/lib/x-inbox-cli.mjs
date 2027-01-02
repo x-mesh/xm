@@ -289,7 +289,9 @@ async function stateCmd(args) {
 
 /**
  * Sender-side status of one toss, read from the target's pins tagged with
- * the toss id. Needs no outbox, so it works on any machine.
+ * the toss id. Needs no outbox, so it works on any machine. When this cwd's
+ * outbox holds the toss without a pin id, the delivery pin seen here is
+ * recorded, or `pending` keeps reporting a delivered toss. Never a receipt.
  */
 async function remoteStatusCmd(args) {
   const tossId = args[0];
@@ -300,12 +302,18 @@ async function remoteStatusCmd(args) {
   const { pins, code } = readPinsFile(args, 'remote-status');
   if (code !== undefined) return code;
   const status = remoteStatus(tossId, pins);
+  const cwd = process.cwd();
+  const sent = readLedger(outboxDirFor(cwd)).find((item) => item.id === tossId);
+  const seenPinId = status.delivery_pins.find((pin) => pin.pin_id)?.pin_id;
+  const recordedPinId = sent && !sent.mem_mesh?.pin_id ? seenPinId : undefined;
+  if (recordedPinId) recordMemMesh(outboxDirFor(cwd), tossId, { pin_id: recordedPinId }, { cwd });
   if (hasFlag(args, '--json')) {
-    process.stdout.write(`${JSON.stringify({ ok: true, ...status }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: true, ...status, recorded_pin_id: recordedPinId }, null, 2)}\n`);
     return 0;
   }
   const who = status.closed_by ? ` by ${status.closed_by}` : status.taken_by.length ? ` on ${status.taken_by.join(', ')}` : '';
   process.stdout.write(`${tossId}: ${status.state}${who}\n`);
+  if (recordedPinId) process.stdout.write(`recorded delivery pin: ${recordedPinId}\n`);
   return 0;
 }
 

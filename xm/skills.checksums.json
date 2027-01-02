@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1798857296753,
+  "generatedAt": 1798868035261,
   "version": 3,
   "skills": [
     {
@@ -312,8 +312,8 @@
     },
     {
       "plugin": "toss",
-      "sha256": "12a8cff3cb2c386328f2d1f187998e53b6db8515aaac5396ef6466386b8d8d4c",
-      "bytes": 18956,
+      "sha256": "5a25b2fed34426b4957cbea059aeaa4009e1b71b3030bb34633e6760f20a081e",
+      "bytes": 19184,
       "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "referenceFiles": 0,
       "referenceBytes": 0,
