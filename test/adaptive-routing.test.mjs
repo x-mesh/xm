@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -892,6 +892,85 @@ describe('adaptive runtime routing', () => {
       expect(after.blockers).not.toContain('unresolved_verification_failure');
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
+});
+
+describe('route paths whose content cannot be hashed', () => {
+  const nestedRepo = (path) => {
+    mkdirSync(path, { recursive: true });
+    git(path, ['init', '-q']);
+    writeFileSync(join(path, 'a'), 'a\n');
+  };
+  const begin = async (cwd, extra = {}) => {
+    const module = await import('../x-build/lib/x-build/adaptive-routing.mjs');
+    const decision = module.decideAdaptiveRoute(eligible);
+    module.recordAdaptiveDecision(decision);
+    const run = { decision_id: decision.decision_id };
+    const lease = module.startAdaptiveRun({ ...run, cwd, expected_files: ['src/value.mjs'], gate_commands: ['test=true', 'boundary=true'], ...extra });
+    return { module, run, lease };
+  };
+  const inRepo = async (body) => {
+    const cwd = fixtureRepo();
+    try { await body(cwd); } finally { rmSync(cwd, { recursive: true, force: true }); }
+  };
+  const edit = (cwd, value) => writeFileSync(join(cwd, 'src', 'value.mjs'), `export const value = ${value};\n`);
+
+  test.each([
+    ['a nested repository', 'extra/', 'unhashed:directory', (path) => nestedRepo(path)],
+    ['a symlink to a directory', 'extra', 'symlink:src', (path) => symlinkSync('src', path)],
+    ['an unreadable file', 'extra', 'unhashed:unreadable', (path) => { writeFileSync(path, 'x'); chmodSync(path, 0); }],
+  ])('verify records %s as undeclared in a failed receipt', (_name, path, hash, create) => inRepo(async (cwd) => {
+    const { module, run } = await begin(cwd);
+    edit(cwd, 2);
+    create(join(cwd, 'extra'));
+    const receipt = module.verifyAdaptiveRun(run);
+    expect(receipt).toMatchObject({ passed: false, unexpected_files: [path], unexpected_hashes: { [path]: hash } });
+    expect(module.adaptiveRunStatus(run.decision_id).runs[0].next_action).toBe('restore_clean_then_fallback');
+  }));
+
+  test('a declared file that became an empty directory does not count as finished work', () => inRepo(async (cwd) => {
+    writeFileSync(join(cwd, 'src', 'second.mjs'), 'second\n');
+    git(cwd, ['add', '.']);
+    git(cwd, ['commit', '-qm', 'second']);
+    const { module, run } = await begin(cwd, { expected_files: ['src/value.mjs', 'src/second.mjs'] });
+    edit(cwd, 2);
+    rmSync(join(cwd, 'src', 'second.mjs'));
+    mkdirSync(join(cwd, 'src', 'second.mjs'));
+    const receipt = module.verifyAdaptiveRun(run);
+    expect(receipt.passed).toBe(false);
+    expect(receipt.unexpected_files).toEqual([]);
+    expect(receipt.final_hashes['src/second.mjs']).toBe('unhashed:directory');
+  }));
+
+  test('close refuses a nested repository, because a later change inside it would go unnoticed', () => inRepo(async (cwd) => {
+    const module = await import('../x-build/lib/x-build/adaptive-routing.mjs');
+    const decision = module.decideAdaptiveRoute({ ...eligible, scope: 'broad' });
+    expect(decision.route).toBe('planned');
+    module.recordAdaptiveDecision(decision);
+    const run = { decision_id: decision.decision_id };
+    module.startAdaptiveRun({ ...run, cwd, expected_files: ['src/value.mjs'], gate_commands: ['test=true', 'boundary=true'] });
+    edit(cwd, 2);
+    nestedRepo(join(cwd, 'extra'));
+    expect(module.verifyAdaptiveRun(run).passed).toBe(false);
+    expect(module.adaptiveRunStatus(run.decision_id).runs[0].next_action).toBe('restore_undeclared_then_verify');
+    expect(() => module.closeAdaptiveRun(run)).toThrow('content could be recorded');
+    rmSync(join(cwd, 'extra'), { recursive: true });
+    expect(module.verifyAdaptiveRun(run).passed).toBe(true);
+  }));
+
+  test('start names a nested repository and a declared directory instead of recording them', () => inRepo(async (cwd) => {
+    await expect(begin(cwd, { expected_files: ['src'] })).rejects.toThrow('src (directory)');
+    nestedRepo(join(cwd, 'extra'));
+    await expect(begin(cwd, { allow_dirty: true })).rejects.toThrow('extra/ (directory)');
+  }));
+
+  test('a declared symlink to a directory passes, and finish notices a new target', () => inRepo(async (cwd) => {
+    const { module, run } = await begin(cwd, { expected_files: ['link'] });
+    symlinkSync('src', join(cwd, 'link'));
+    expect(module.verifyAdaptiveRun(run)).toMatchObject({ passed: true, final_hashes: { link: 'symlink:src' } });
+    rmSync(join(cwd, 'link'));
+    symlinkSync('.', join(cwd, 'link'));
+    expect(() => module.finishAdaptiveRun(run)).toThrow('expected files changed after verification');
+  }));
 });
 
 describe('adaptive route model confirmation', () => {
