@@ -50,7 +50,7 @@ Without `--all` or `--rounds`, read the request: "전부" or "all" means `--all`
 ### Step 1 — Approve once
 
 1. Run `xm what-if loop status --json`. If a loop is active and the user did not ask to resume it, ask whether to resume or stop it. With `--resume`, go to Step 3. An open round can belong to another session that is still working: when the user did not ask to resume, never take it over.
-2. Choose the base: the branch that new work starts from in this repository, such as `origin/develop`. Fetch it first. Choose the check: the project's test command. Run the check once in a clean checkout of the base. If it fails there, every round with a fix would fail, so tell the user and ask for another check.
+2. Choose the base: the branch that new work starts from in this repository, such as `origin/develop`. Fetch it first. Choose the check: the project's test command. Run the check once in a clean checkout of the base. If it fails or changes tracked files there, every round with a fix would fail, so tell the user and ask for another check.
 3. Show one summary and ask once with AskUserQuestion: topic, round limit, time limit, check, and these facts. Each round starts one agent, one after another, and each search starts one more. Confirmed defects are fixed and committed to local branches. Nothing is pushed or merged. The run is unattended only if the permission mode allows the commands without prompts.
 4. Start the loop with the limit that the user approved. Pass `--all` or `--rounds N`, never both, and always pass the time limit:
    ```bash
@@ -88,7 +88,7 @@ Round prompt, with the real values filled in:
 
 When the agent returns, run `xm what-if loop finish --id <ID> --round <N> --summary "<one sentence>" --json`, with one `--question "<text>"` for each open decision. Write the summary in the user's language. The command reads the verdicts, runs the check on a changed branch, saves the records and scripts, and removes the worktree.
 
-- Exit code 3: the check failed and the round is still open. Send the failure to the same agent once. If the check fails again, finish with `--error "<reason>"`.
+- Exit code 3: the check failed or changed the branch, and the round is still open. Send the reason to the same agent once. Changes by the check must be committed or discarded, and the evidence repeated on the new final commit. If it happens again, finish with `--error "<reason>"`.
 - A refusal because of uncommitted changes or the wrong branch: send it to the same agent once, then finish with `--error`.
 - The agent failed or did the work outside its worktree: finish with `--error`.
 

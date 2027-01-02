@@ -4,7 +4,7 @@
  * from the run records there, so a round cannot end on the agent's own claim.
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -47,9 +47,10 @@ const queued = (loop) => loop.candidates.filter((candidate) => !loop.rounds.some
 /** Removes a worktree also when an interrupted git command left only a part of it. */
 function removeWorktree(main, worktree) {
   rmSync(worktree, { recursive: true, force: true });
-  // Twice --force: git locks a worktree while it creates it. This fails when git does not know the worktree, which is fine.
-  spawnSync('git', ['worktree', 'remove', '--force', '--force', worktree], { cwd: main });
+  // Twice --force: git locks a worktree while it creates it. A worktree that git does not know fails here, which is fine.
+  const removed = spawnSync('git', ['worktree', 'remove', '--force', '--force', worktree], { cwd: main, encoding: 'utf8' });
   git(['worktree', 'prune'], main);
+  if (git(['worktree', 'list', '--porcelain'], main).split('\n').includes(`worktree ${worktree}`)) throw new Error(`could not remove the worktree ${worktree}: ${removed.stderr.trim()}`);
 }
 
 /**
@@ -203,13 +204,15 @@ function next(args) {
       result = { action: 'search', loop: stored.id, topic: stored.topic, rounds_left: stored.limit ? stored.limit - stored.rounds.length : 'all', known: stored.candidates.map(({ mode, target }) => `${mode} ${target}`) };
     } else {
       const number = stored.rounds.length + 1;
+      const parent = join(homedir(), '.xm', 'what-if-loop', stored.id);
+      mkdirSync(parent, { recursive: true });
       const round = {
         round: number,
         candidate: candidate.id,
         started_at: new Date().toISOString(),
         base_commit: stored.base_commit,
         branch: `what-if-loop/${stored.id.slice(0, 14)}-${stored.id.slice(-4)}/${number}`,
-        worktree: join(homedir(), '.xm', 'what-if-loop', stored.id, String(number)),
+        worktree: join(realpathSync(parent), String(number)), // the form that `git worktree list` prints
       };
       stored.rounds.push(round);
       result = describe(stored, round);
@@ -300,6 +303,8 @@ async function finish(args, summarize) {
     else if (changed && loop.check) {
       const checked = await runShell(loop.check, loop.timeout_ms, worktree);
       if (!checked.ok) return { code: 3, result: { finished: false, round: number, worktree, reason: `the loop check failed, so the round stays open: ${checked.error}` } };
+      const edited = git(['status', '--porcelain', '--untracked-files=no'], worktree).trim();
+      if (edited || git(['rev-parse', 'HEAD'], worktree).trim() !== head) return { code: 3, result: { finished: false, round: number, worktree, reason: `the loop check changed ${edited ? 'tracked files' : 'HEAD'}, so its pass does not describe the commit and the round stays open${edited ? `:\n${edited}` : ''}` } };
       result.check = 'passed';
     }
     result.finished_at = new Date().toISOString();

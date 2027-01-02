@@ -232,6 +232,47 @@ describe('rounds', () => {
     expect(finish(1).json.outcome).toBe('caught');
   });
 
+  test('a worktree that git refuses to remove is reported, and the next command removes it', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree, branch } = open();
+    reproduce(worktree);
+    git(repo, 'worktree', 'lock', worktree);
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\nif [ "$1 $2" = "worktree remove" ]; then echo 'no permission' >&2; exit 1; fi\nexec ${real} "$@"\n`);
+    chmodSync(join(bin, 'git'), 0o755);
+    const refused = cliWith({ PATH: `${bin}:${process.env.PATH}` }, repo, 'loop', 'finish', '--round', '1', '--summary', 'done');
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(`could not remove the worktree ${worktree}: no permission`);
+    expect(loop('status').json.rounds[0].outcome).toBe('found');
+    expect(loop('next').json.action).toBe('search');
+    expect(git(repo, 'worktree', 'list')).not.toContain(worktree);
+    expect(git(repo, 'branch', '--list', branch)).toBe('');
+  });
+
+  test.each([
+    ['edits a tracked file', "require('fs').writeFileSync('app.js', 'formatted');"],
+    ['commits', "require('fs').writeFileSync('app.js', 'formatted'); require('child_process').execSync('git commit -qam formatted');"],
+  ])('a check that %s does not pass for the commit it started from', (_, script) => {
+    commit(repo, { 'check.js': `${script}\n` }, 'check');
+    loop('start', '--topic', 'app', '--rounds', '2', '--check', 'node check.js');
+    const { worktree } = open();
+    commit(worktree, { 'new.js': '' }, 'work');
+    const refused = finish(1);
+    expect(refused.code).toBe(3);
+    expect(refused.json).toMatchObject({ finished: false, worktree });
+    expect(refused.json.reason).toContain('the loop check changed');
+    expect(readFileSync(join(worktree, 'app.js'), 'utf8')).toBe('formatted');
+  });
+
+  test('a check may leave untracked files', () => {
+    commit(repo, { 'check.js': "require('fs').writeFileSync('coverage.txt', '');\n" }, 'check');
+    loop('start', '--topic', 'app', '--rounds', '2', '--check', 'node check.js');
+    commit(open().worktree, { 'new.js': '' }, 'work');
+    expect(finish(1).json).toMatchObject({ finished: true, check: 'passed', worktree: null });
+  });
+
   test('evidence still counts after a commit that leaves the content the same', () => {
     loop('start', '--topic', 'app', '--rounds', '2');
     const { worktree } = open();
