@@ -941,6 +941,22 @@ describe('route paths whose content cannot be hashed', () => {
     expect(receipt.final_hashes['src/second.mjs']).toBe('unhashed:directory');
   }));
 
+  test('close refuses a nested repository, because a later change inside it would go unnoticed', () => inRepo(async (cwd) => {
+    const module = await import('../x-build/lib/x-build/adaptive-routing.mjs');
+    const decision = module.decideAdaptiveRoute({ ...eligible, scope: 'broad' });
+    expect(decision.route).toBe('planned');
+    module.recordAdaptiveDecision(decision);
+    const run = { decision_id: decision.decision_id };
+    module.startAdaptiveRun({ ...run, cwd, expected_files: ['src/value.mjs'], gate_commands: ['test=true', 'boundary=true'] });
+    edit(cwd, 2);
+    nestedRepo(join(cwd, 'extra'));
+    expect(module.verifyAdaptiveRun(run).passed).toBe(false);
+    expect(module.adaptiveRunStatus(run.decision_id).runs[0].next_action).toBe('restore_undeclared_then_verify');
+    expect(() => module.closeAdaptiveRun(run)).toThrow('content could be recorded');
+    rmSync(join(cwd, 'extra'), { recursive: true });
+    expect(module.verifyAdaptiveRun(run).passed).toBe(true);
+  }));
+
   test('start names a nested repository and a declared directory instead of recording them', () => inRepo(async (cwd) => {
     await expect(begin(cwd, { expected_files: ['src'] })).rejects.toThrow('src (directory)');
     nestedRepo(join(cwd, 'extra'));

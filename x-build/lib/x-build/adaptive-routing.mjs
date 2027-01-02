@@ -84,9 +84,9 @@ function createLocalJSON(path, value) {
 
 const UNHASHED = 'unhashed:';
 
-// git status also lists a nested repository, a changed submodule, a symlink to a directory, and a
-// file this user cannot read. An UNHASHED value lets verify report such a path, but it stays the
-// same when the content changes, so it must never count as a baseline or as finished work.
+// git status also lists a nested repository, a changed submodule, and a file this user cannot
+// read. An UNHASHED value lets verify report such a path, but it stays the same when the content
+// changes, so start, a passing verify, and close must not rely on one.
 function sha256File(path) {
   if (!existsSync(path)) return null;
   const stat = statSync(path);
@@ -892,7 +892,7 @@ export function adaptiveRunStatus(decisionId = null, nowMs = Date.now()) {
 
 function onlyUndeclaredFailure(receipt) {
   return receipt.head_changed === false && !receipt.baseline_dirty_changed?.length && receipt.changed_expected_files?.length > 0
-    && receipt.unexpected_files?.length > 0 && !unhashedFiles(receipt.final_hashes || {}).length && Array.isArray(receipt.gates) && receipt.gates.every((gate) => gate.passed);
+    && receipt.unexpected_files?.length > 0 && !unhashedFiles({ ...receipt.final_hashes, ...receipt.unexpected_hashes }).length && Array.isArray(receipt.gates) && receipt.gates.every((gate) => gate.passed);
 }
 
 // A planned run whose gates all passed but that also changed files outside its declaration
@@ -911,7 +911,7 @@ export function closeAdaptiveRun(input) {
   }
   const receipt = readLocalJSON(receiptPath(lease.decision_id));
   if (!receipt || !onlyUndeclaredFailure(receipt)) {
-    throw new Error('close needs a receipt whose gates all passed and whose only failure is undeclared files');
+    throw new Error('close needs a receipt whose gates all passed and whose only failure is undeclared files whose content could be recorded');
   }
   if (!existsSync(lease.cwd)) throw new Error('execution repository is unavailable; lease preserved for manual recovery');
   if (gitHead(lease.cwd) !== receipt.baseline_head) throw new Error('HEAD changed after verification receipt');
