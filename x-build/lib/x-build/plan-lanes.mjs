@@ -233,6 +233,10 @@ function ownChanges(session, task, lane, again) {
   return uncommitted;
 }
 
+function shellQuote(text) {
+  return "'" + text.replaceAll("'", "'\\''") + "'";
+}
+
 // git status does not list ignored files, so the merge would leave them out and the removal of
 // the lane would delete them.
 function refuseIgnoredFiles(session, task, record, again) {
@@ -240,7 +244,7 @@ function refuseIgnoredFiles(session, task, record, again) {
   const ignored = gitOut(path, ['--literal-pathspecs', 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...task.expected_files]).split('\0').filter(Boolean);
   const now = hashFiles(path, ignored);
   const lost = ignored.filter((file) => now[file] !== record.baseline_files[file]);
-  if (lost.length) fail('git ignores expected files of ' + task.id + ' that changed in its lane: ' + lost.join(', ') + '; the merge would leave them out. To merge them, run `git -C ' + path + ' add -f -- ' + lost.join(' ') + '`; to leave them out, move them out of the lane. Then run `' + again + '`');
+  if (lost.length) fail('git ignores expected files of ' + task.id + ' that changed in its lane: ' + lost.join(', ') + '; the merge would leave them out. To merge them, run `git -C ' + shellQuote(path) + ' --literal-pathspecs add -f -- ' + lost.map(shellQuote).join(' ') + '`; to leave them out, move them out of the lane. Then run `' + again + '`');
 }
 
 // The git tree of the files in the lane, committed or not: names, content, modes, and links.

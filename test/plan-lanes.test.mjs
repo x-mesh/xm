@@ -589,12 +589,35 @@ describe('xm build progress lanes: review fixes', () => {
       expect(refused.code).toBe(1);
       expect(refused.stderr).toContain('src/gen.json');
       expect(progressFile(ctx).tasks.A.state).toBe('in_progress');
-      expect(refused.stderr).toContain('git -C ' + path + ' add -f -- src/gen.json');
+      expect(refused.stderr).toContain("git -C '" + path + "' --literal-pathspecs add -f -- 'src/gen.json'");
       git(path, 'add', '-f', '--', 'src/gen.json');
       expect(progress(ctx, 'verify', 'A').code).toBe(0);
       const merged = progress(ctx, 'merge', 'A');
       expect(merged.code, merged.stderr + merged.stdout).toBe(0);
       expect(readFileSync(join(ctx.cwd, 'src', 'gen.json'), 'utf8')).toBe('{}\n');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('the named command adds only the listed file and runs nothing from its name', () => {
+    const plan = envelope();
+    const names = ["src/it's $(touch${IFS}PWNED) [ab].json", 'src/a.txt'];
+    plan.tasks[1].expected_files = names;
+    const ctx = setup(plan);
+    try {
+      writeFileSync(join(ctx.cwd, '.gitignore'), '.xm/\n*.json\n');
+      git(ctx.cwd, 'add', '.gitignore');
+      git(ctx.cwd, 'commit', '-qm', 'ignore');
+      finishP(ctx);
+      const path = startLane(ctx, 'A');
+      for (const name of [...names, names[0].replace('[ab]', 'a')]) writeFileSync(join(path, name), 'a\n');
+      const refused = progress(ctx, 'verify', 'A');
+      expect(refused.code).toBe(1);
+      const command = refused.stderr.match(/run `(git -C .*?)`;/s)[1];
+      const ran = spawnSync('/bin/sh', ['-c', command], { cwd: ctx.aux, encoding: 'utf8' });
+      expect(ran.status, ran.stderr).toBe(0);
+      expect(existsSync(join(ctx.aux, 'PWNED'))).toBe(false);
+      expect(git(path, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean)).toEqual([names[0]]);
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
