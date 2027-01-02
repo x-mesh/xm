@@ -97,8 +97,7 @@ function isAncestor(cwd, commit, of) {
 // The settled tasks among `ids` whose work is not in the root: the record belongs to
 // the plan, so it stays when another branch is checked out. A squashed or rebased merge loses
 // its commit and keeps its files, so a task is missing only when every file is back at its
-// baseline. A root task has no commit to look for, and a later task can undo its files on
-// purpose, so it is not judged when another settled task lists one of them.
+// baseline and no later task put them back. A root task has no commit to look for.
 function missingWork(session, records, ids) {
   const { root } = session;
   const settled = session.plan.tasks.filter((task) => settledForPlan(records, task));
@@ -113,10 +112,8 @@ function missingWork(session, records, ids) {
   return settled.filter((task) => {
     if (!ids.has(task.id)) return false;
     const { baseline_files: baseline, lane } = records[task.id];
-    if (lane?.merge_commit) {
-      if (isAncestor(root, lane.merge_commit, 'HEAD')) return false;
-      if (settled.some((later) => startsAfter(session.plan, later.id).has(task.id) && undidFiles(later, task))) return false;
-    } else if (settled.some((other) => other !== task && other.expected_files.some((file) => task.expected_files.includes(file)))) return false;
+    if (lane?.merge_commit && isAncestor(root, lane.merge_commit, 'HEAD')) return false;
+    if (settled.some((later) => startsAfter(session.plan, later.id).has(task.id) && undidFiles(later, task))) return false;
     const current = hashFiles(root, task.expected_files);
     return task.expected_files.every((file) => current[file] === baseline?.[file]);
   }).map((task) => task.id);
