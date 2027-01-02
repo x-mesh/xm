@@ -8,7 +8,7 @@
 import { join } from 'node:path';
 import { mkdirSync, openSync, closeSync, unlinkSync, lstatSync } from 'node:fs';
 import { readLedger, writeLedger, writeLedgerIfAbsent, validateItem, assertOwnedLedgerDir } from './ledger.mjs';
-import { archiveDirFor, describeArchived, readArchive } from './retention.mjs';
+import { archiveDirFor, describeArchived, isReopened, readArchive } from './retention.mjs';
 import { resolveMemMeshProjectId } from './target.mjs';
 
 export const RECEIPT_TAG = 'inbox-receipt';
@@ -192,6 +192,9 @@ export function transitionWithReceipt(inboxDir, tossId, requestedState, opts = {
     const current = readLedger(inboxDir).find((entry) => entry.id === tossId);
     const archived = describeArchived(inboxDir, tossId);
     if (!current) throw new ReceiptError(archived ?? `no inbox item for ${tossId}`);
+    if (archived && isReopened(current, readArchive(inboxDir).find((entry) => entry.id === tossId))) {
+      throw new ReceiptError(`${archived}; the inbox holds a reopened copy. List such copies with \`xm inbox dedupe\``);
+    }
     if (TERMINAL.has(current.status) && current.status !== requestedState) {
       throw new ReceiptError(`cannot ${requestedState === 'resolved' ? 'resolve' : 'dismiss'} an item already terminal as ${current.status}`);
     }
@@ -201,9 +204,6 @@ export function transitionWithReceipt(inboxDir, tossId, requestedState, opts = {
       validateReceipt(body);
       if (body.terminal_state !== requestedState) throw new ReceiptError('existing receipt terminal state conflicts with requested transition');
       return { item: current, receipt: body, changed: false };
-    }
-    if (archived) {
-      throw new ReceiptError(`${archived}; the inbox holds a reopened copy. List such copies with \`xm inbox dedupe\``);
     }
     const saved = readLedger(receiptDir(cwd)).map((entry) => entry.receipt).filter((entry) => entry?.toss_id === tossId);
     const opposite = saved.find((entry) => entry.terminal_state !== requestedState);
@@ -263,21 +263,35 @@ export function materializeReceipt(outboxDir, content, opts = {}) {
   return { item: updated, applied: true };
 }
 
+/**
+ * The inbox copy of `tossId` whose receipt counts: the first one closed, live
+ * or archived. A reopened copy has no receipt, or a later one. Without any
+ * receipt, the live copy wins.
+ *
+ * @returns {{ item: object, dir: string } | null}
+ */
+export function receiptHolder(inboxDir, tossId) {
+  const copies = [inboxDir, archiveDirFor(inboxDir)].flatMap((dir) => readLedger(dir)
+    .filter((entry) => entry.id === tossId)
+    .map((item) => ({ item, dir })));
+  const closed = copies.filter(({ item }) => item.receipt)
+    .sort((a, b) => String(a.item.receipt.terminal_at).localeCompare(String(b.item.receipt.terminal_at)));
+  return closed[0] ?? copies[0] ?? null;
+}
+
 /** Store successful delivery without changing the terminal receipt itself. */
 export function recordReceiptTransport(inboxDir, tossId, memoryId, opts = {}) {
   nonEmpty(memoryId, 'memory_id');
-  const live = readLedger(inboxDir).find((entry) => entry.id === tossId);
-  const item = live ?? readArchive(inboxDir).find((entry) => entry.id === tossId);
+  const { item, dir } = receiptHolder(inboxDir, tossId) ?? {};
   if (!item || !item.receipt) throw new ReceiptError(`no pending receipt for ${tossId}`);
   if (item.receipt.transport === 'delivered' && item.receipt.memory_id === memoryId) return item;
   const updated = { ...item, receipt: { ...item.receipt, transport: 'delivered', memory_id: memoryId } };
-  writeLedger(live ? inboxDir : archiveDirFor(inboxDir), updated, { cwd: opts.cwd ?? process.cwd() });
+  writeLedger(dir, updated, { cwd: opts.cwd ?? process.cwd() });
   return updated;
 }
 
 export function receiptStatus(cwd, tossId) {
-  const inboxDir = join(cwd, '.xm', 'inbox');
-  const inbox = [...readLedger(inboxDir), ...readArchive(inboxDir)].find((item) => item.id === tossId);
+  const inbox = receiptHolder(join(cwd, '.xm', 'inbox'), tossId)?.item;
   const outbox = readLedger(join(cwd, '.xm', 'outbox')).find((item) => item.id === tossId);
   const item = inbox ?? outbox;
   if (!item) throw new ReceiptError(`no inbox or outbox item for ${tossId}`);

@@ -179,10 +179,11 @@ plus `xm inbox record --scope inbox` — see step 5 below.
    conversation even though dismissed items remain recoverable in the archive on disk.
    When `resolve` or `drop` says that the item was already closed and archived, and that the
    inbox holds a reopened copy, run `xm inbox dedupe --json`. Show the user each `id`, its
-   `status`, and how it was closed (`closed_as`), and ask before you run
-   `xm inbox dedupe --yes --json`, which removes those live copies. The archived items and
-   all receipts stay. Then call `mcp__mem-mesh__pin_complete` for each
-   `mcp_calls.pin_complete` in the output. Never close the copy in another way: the sender
+   `status`, and how it was closed (`closed_as`), and ask whether to remove these copies.
+   After a yes, first call `mcp__mem-mesh__pin_complete` for each `mcp_calls.pin_complete`
+   in the output, because the pin id exists only in the copy. If a call fails, stop and
+   report it. Then run `xm inbox dedupe --yes --json`, which removes the copies. The
+   archived items and all receipts stay. Never close the copy in another way: the sender
    already has the first receipt, and a second one contradicts it.
 7. **Re-notify a dead pin yourself, when relevant.** For any `delivered`/`in_progress`
    item (plus legacy `actioned` items)

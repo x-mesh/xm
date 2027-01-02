@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1798874278806,
+  "generatedAt": 1798874889667,
   "version": 3,
   "skills": [
     {
@@ -114,8 +114,8 @@
     },
     {
       "plugin": "inbox",
-      "sha256": "42c948de7ccbde338fecf60c39837ac2e2cbb48d7dd254aecae3e6af3578463f",
-      "bytes": 21141,
+      "sha256": "155cff2d24392f90d7d6c52be861c3b6a599ad64b8685de1ba2d7d8c071be247",
+      "bytes": 21258,
       "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "referenceFiles": 0,
       "referenceBytes": 0,

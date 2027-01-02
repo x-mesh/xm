@@ -57,11 +57,11 @@ import {
 } from './x-inbox/inbox.mjs';
 import { recordMemMesh, LedgerItemNotFoundError, readLedger } from './x-inbox/ledger.mjs';
 import {
-  archiveExpired, archivedDuplicates, closedState, readArchive, removeArchivedDuplicates,
+  archiveExpired, archivedDuplicates, closedState, removeArchivedDuplicates,
 } from './x-inbox/retention.mjs';
 import {
   buildReceiptPayload, materializeReceipt,
-  recordReceiptTransport, receiptStatus, transitionWithReceipt, ReceiptError,
+  receiptHolder, recordReceiptTransport, receiptStatus, transitionWithReceipt, ReceiptError,
 } from './x-inbox/receipt.mjs';
 
 /** Every flag this CLI defines. Used to tell "flag with no value" apart from
@@ -536,8 +536,9 @@ async function dropCmd(args) {
 
 /**
  * List live items that the archive already holds as closed, and remove the
- * live copies with `--yes`. No sweep first: it would move a live copy over
- * the archived one before anybody saw the difference.
+ * live copies with `--yes`. Only the live copy knows the id of a pin that was
+ * created for it, so the list already carries the `pin_complete` call: the
+ * skill completes the pin before it removes the copy.
  */
 async function dedupeCmd(args) {
   const cwd = process.cwd();
@@ -549,7 +550,7 @@ async function dedupeCmd(args) {
     const reannounced = pinId && pinId !== archived.mem_mesh?.pin_id;
     return {
       id: item.id, title: item.title, status: item.status, closed_as: closedState(archived),
-      ...(remove && reannounced ? { mcp_calls: { pin_complete: { pin_id: pinId } } } : {}),
+      ...(reannounced ? { mcp_calls: { pin_complete: { pin_id: pinId } } } : {}),
     };
   });
   if (hasFlag(args, '--json')) {
@@ -561,7 +562,10 @@ async function dedupeCmd(args) {
     return 0;
   }
   process.stdout.write(`${remove ? 'Removed' : 'Found'} ${items.length} reopened copies of archived items\n\n`);
-  for (const item of items) process.stdout.write(`  ${item.id}  [${item.status}, archived as ${item.closed_as}]  ${item.title}\n`);
+  for (const item of items) {
+    process.stdout.write(`  ${item.id}  [${item.status}, archived as ${item.closed_as}]  ${item.title}\n`);
+    if (item.mcp_calls) process.stdout.write(`      pin to complete: ${item.mcp_calls.pin_complete.pin_id}\n`);
+  }
   if (!remove) process.stdout.write('\nRe-run with --yes to remove these copies. The archived items and their receipts stay.\n');
   return 0;
 }
@@ -580,13 +584,13 @@ async function receiptCmd(args) {
       return 0;
     }
     if (action === 'retry') {
-      const receipt = readLedger(join(cwd, '.xm', 'receipts')).find((entry) => entry.receipt?.toss_id === id)?.receipt;
+      const item = receiptHolder(inboxDirFor(cwd), id)?.item;
+      const saved = readLedger(join(cwd, '.xm', 'receipts')).map((entry) => entry.receipt).filter((entry) => entry?.toss_id === id);
+      const receipt = saved.find((entry) => entry.id === item?.receipt?.id) ?? saved[0];
       if (!receipt) throw new ReceiptError(`no local receipt for ${id}`);
       // Same two calls the original terminal transition emitted: a retry
       // re-sends the receipt, and the delivery pin is still open if the
       // first attempt died before completing it.
-      const inboxDir = inboxDirFor(cwd);
-      const item = [...readLedger(inboxDir), ...readArchive(inboxDir)].find((entry) => entry.id === id);
       const calls = item && (item.status === 'resolved' || item.status === 'dismissed')
         ? terminalCalls(item, receipt)
         : buildReceiptPayload(receipt, { pinId: item?.mem_mesh?.pin_id });
