@@ -57,7 +57,7 @@ Do this step when the input names no topic. Skip it with `--resume` or `--yes`. 
 3. **Challenges.** Print a numbered table of everything found: the challenge in the user's words, the mode and goal, and the evidence. Print the facts of item 3 in Step 1 below it, with the number of agents for one challenge and for all. Then ask with AskUserQuestion: "all N challenges" first, then the three strongest challenges by number. The user can type other numbers, such as `2,5`. Say above the question that the user can type "cancel".
 4. **Start.** This answer is the approval, so skip the question in Step 1. Start the loop with `--all`, and add only the chosen challenges. The loop then runs exactly those and does not search again. Continue with Step 3.
 
-When the input has `--all` or `--rounds` but no topic, ask only for the topic, then continue with Step 1.
+When the input has no topic but states a limit, as `--all` or `--rounds N` or in words such as "전부" or "10회", ask only for the topic. Then continue with Step 1 and keep that limit.
 
 ### Step 1 — Approve once
 
