@@ -83,7 +83,14 @@ for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]
     const alive = [...children].filter((child) => child.pid && child.exitCode === null && child.signalCode === null);
     // 'exit' and not 'close': a process that a test started can hold the output pipe open.
     const exited = alive.map((child) => new Promise((done) => child.on('exit', done)));
-    for (const child of alive) process.kill(isFullRun ? -child.pid : child.pid, 'SIGKILL');
+    for (const child of alive) {
+      try {
+        process.kill(isFullRun ? -child.pid : child.pid, 'SIGKILL');
+      } catch (error) {
+        // The child ended before its 'exit' event. macOS reports EPERM for a group that has only such a process.
+        if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error;
+      }
+    }
     await Promise.all(exited);
     process.exit(code);
   });

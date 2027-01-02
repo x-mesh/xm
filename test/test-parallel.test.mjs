@@ -93,3 +93,24 @@ test.each([
     try { process.kill(descendant, 'SIGKILL'); } catch { /* already stopped */ }
   }
 }, 20_000);
+
+test('a test process that ends while the signal is handled does not change the exit code', async () => {
+  const ready = join(repo, 'ready');
+  addTest('a.test.mjs', `require('node:fs').writeFileSync(${JSON.stringify(ready)}, ''); return new Promise((done) => setTimeout(done, 12_000));`);
+  const preload = join(repo, 'end-first.mjs');
+  writeFileSync(preload, `import { spawnSync } from 'node:child_process';
+const kill = process.kill.bind(process);
+const state = (pid) => spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+process.kill = (pid, signal) => {
+  kill(pid, 'SIGKILL');
+  while (!/^Z|^$/.test(state(-pid)));
+  return kill(pid, signal);
+};
+`);
+  const runner = spawn('node', ['--import', preload, 'scripts/test-parallel.mjs'], { cwd: repo, stdio: 'ignore', env: { ...process.env, TMPDIR: join(repo, 'tmp') } });
+  const exited = new Promise((done) => runner.on('exit', done));
+  while (!existsSync(ready)) await new Promise((done) => setTimeout(done, 20));
+  runner.kill('SIGINT');
+  expect(await exited).toBe(130);
+  expect(readdirSync(join(repo, 'tmp'))).toEqual([]);
+}, 20_000);

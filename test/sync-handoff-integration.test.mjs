@@ -26,6 +26,8 @@ async function run(script, args, cwd, env) {
 }
 
 let fixture;
+// Servers listen on 127.0.0.1 only: a server on every address can get a port that another process
+// already has on 127.0.0.1, and that process then answers the requests.
 let server;
 
 beforeEach(() => {
@@ -72,6 +74,7 @@ test('push on one machine becomes canonical handon state on another machine', as
 
   let pushed = null;
   server = Bun.serve({
+    hostname: '127.0.0.1',
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
@@ -100,7 +103,7 @@ test('push on one machine becomes canonical handon state on another machine', as
     ...common,
     XM_SYNC_MACHINE_ID: 'linux-x64',
   });
-  expect(pushedResult.exitCode).toBe(0);
+  expect(pushedResult).toMatchObject({ exitCode: 0 });
   expect(pushed.files.map((file) => file.path)).toContain('build/SESSION-STATE.json');
   expect(pushed.files.map((file) => file.path)).toContain('build/HANDOFF.md');
   expect(pushed.files.map((file) => file.path)).not.toContain('build/memmesh-mirror.json');
@@ -110,7 +113,7 @@ test('push on one machine becomes canonical handon state on another machine', as
     ...common,
     XM_SYNC_MACHINE_ID: 'mac-arm64',
   });
-  expect(pulledResult.exitCode).toBe(0);
+  expect(pulledResult).toMatchObject({ exitCode: 0 });
   expect(pulledResult.stdout).toContain('handoff updated from linux-x64');
 
   const restored = await run(BUILD, ['handon', '--json'], target, {});
@@ -148,6 +151,7 @@ test('checkouts with different folder names meet through .mem-mesh/project-id', 
   const stored = new Map();
   const pulledProjects = [];
   server = Bun.serve({
+    hostname: '127.0.0.1',
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
@@ -176,11 +180,11 @@ test('checkouts with different folder names meet through .mem-mesh/project-id', 
     MEM_MESH_PROJECT_ID: 'leaked',
   };
   const pushed = await run(PUSH, [], machines.alpha, { ...common, XM_SYNC_MACHINE_ID: 'alpha-host' });
-  expect(pushed.exitCode).toBe(0);
+  expect(pushed).toMatchObject({ exitCode: 0 });
   expect([...stored.keys()]).toEqual(['shared']);
 
   const pulled = await run(PULL, [], machines.beta, { ...common, XM_SYNC_MACHINE_ID: 'beta-host' });
-  expect(pulled.exitCode).toBe(0);
+  expect(pulled).toMatchObject({ exitCode: 0 });
   expect(pulledProjects).toEqual(['shared']);
   expect(pulled.stdout).toContain('handoff updated from alpha-host');
   const restored = JSON.parse(readFileSync(join(machines.beta, '.xm', 'build', 'SESSION-STATE.json'), 'utf8'));
@@ -191,6 +195,7 @@ function fakeSyncServer() {
   const store = new Map();
   const requests = [];
   server = Bun.serve({
+    hostname: '127.0.0.1',
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
@@ -275,7 +280,7 @@ test('--sync without sync setup reports one line and creates no sync config', as
 });
 
 test('a failing sync server never blocks the handoff, and handon reports the failed pull', async () => {
-  server = Bun.serve({ port: 0, fetch: () => new Response('boom', { status: 500 }) });
+  server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('boom', { status: 500 }) });
   const env = { XM_SYNC_SERVER_URL: `http://127.0.0.1:${server.port}`, XM_SYNC_API_KEY: 'test-key', XM_SYNC_MACHINE_ID: 'alpha-host' };
   const alpha = sharedCheckout('alpha', { commit: true });
   const beta = sharedCheckout('beta');
