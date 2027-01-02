@@ -129,6 +129,15 @@ describe('install-cli — --list and --dry-run (no fs writes)', () => {
     expect(existsSync(join(tmp, '.codex'))).toBe(false);
     expect(existsSync(join(tmp, '.opencode'))).toBe(false);
   });
+  test('--list reaches a slow reader in full', () => {
+    const tmp = seedTmp();
+    const command = `node "${CLI}" --list --skills-dir "${SKILLS}" --lib-dir "${LIB}"`;
+    const direct = join(tmp, 'direct.txt');
+    const r = spawnSync('sh', ['-c', `${command} > "${direct}"; ${command} | (sleep 1; cat)`], { cwd: tmp, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    const expected = readFileSync(direct, 'utf8');
+    expect(expected.length).toBeGreaterThan(65536);
+    expect(r.stdout.length).toBe(expected.length);
+  });
   test('--dry-run leaves fs untouched', () => {
     const tmp = seedTmp();
     run(['--dry-run', '--target', 'cursor', '--skills-dir', SKILLS, '--lib-dir', LIB], { cwd: tmp });
