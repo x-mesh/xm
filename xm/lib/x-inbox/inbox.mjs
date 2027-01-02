@@ -28,7 +28,7 @@ import {
 } from './ledger.mjs';
 import { resolveMemMeshProjectId } from './target.mjs';
 import { PIN_MEMORY_MARKER } from './toss.mjs';
-import { archiveDirFor, readArchive } from './retention.mjs';
+import { archiveDirFor, describeArchived, readArchive } from './retention.mjs';
 import { isClosedElsewhere, otherClaimants } from './state.mjs';
 import { join, resolve } from 'node:path';
 
@@ -51,8 +51,8 @@ const STATUS_RANK = Object.freeze({
 
 /** Thrown by take()/drop()/reconcileItemPin() when `id` matches no ledger item. */
 export class InboxItemNotFoundError extends Error {
-  constructor(id) {
-    super(`No inbox item with id ${JSON.stringify(id)}`);
+  constructor(id, message = `No inbox item with id ${JSON.stringify(id)}`) {
+    super(message);
     this.name = 'InboxItemNotFoundError';
     this.id = id;
   }
@@ -254,7 +254,7 @@ function responseMemories(parsed) {
 function findItemOrThrow(dir, id) {
   const items = readLedger(dir);
   const item = items.find((i) => i.id === id);
-  if (!item) throw new InboxItemNotFoundError(id);
+  if (!item) throw new InboxItemNotFoundError(id, describeArchived(dir, id) ?? undefined);
   return item;
 }
 

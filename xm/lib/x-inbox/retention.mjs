@@ -71,9 +71,10 @@
  * unconditionally on every invocation, no debouncing required.
  */
 
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { readLedger, moveLedgerItem } from './ledger.mjs';
+import { readLedger, moveLedgerItem, assertOwnedLedgerDir } from './ledger.mjs';
 
 /** Default retention window in days. Exposed as a named export (not just a
  * magic number below) so a future config layer (`xm config`) can override it
@@ -172,6 +173,39 @@ export function archiveDirFor(ledgerDir) {
  */
 export function readArchive(ledgerDir) {
   return readLedger(archiveDirFor(ledgerDir));
+}
+
+/** How a terminal item was closed, here or on another machine; null while it is open. */
+export function closedState(item) {
+  if (TERMINAL_STATUSES.includes(item?.status)) return item.status;
+  return isTerminal(item) ? item.remote_state.state : null;
+}
+
+/** One sentence that says how and when the archived item `id` was closed; null when it is not archived. */
+export function describeArchived(ledgerDir, id) {
+  const item = readArchive(ledgerDir).find((entry) => entry.id === id);
+  return item ? `${id} was already ${closedState(item) ?? 'closed'} (${terminalSince(item)}) and archived` : null;
+}
+
+/**
+ * Live items that also have an archived copy. xm 2.61.0 and older reopened an
+ * archived report this way, and a second transition then contradicts its receipt.
+ *
+ * @returns {Array<{ item: object, archived: object }>}
+ */
+export function archivedDuplicates(ledgerDir) {
+  const archive = new Map(readArchive(ledgerDir).map((item) => [item.id, item]));
+  return readLedger(ledgerDir)
+    .filter((item) => archive.has(item.id))
+    .map((item) => ({ item, archived: archive.get(item.id) }));
+}
+
+/** Remove the live copy of each `archivedDuplicates()` entry. The archived copies and all receipts stay. */
+export function removeArchivedDuplicates(ledgerDir, opts = {}) {
+  const dir = assertOwnedLedgerDir(ledgerDir, opts.cwd ?? process.cwd());
+  const duplicates = archivedDuplicates(dir);
+  for (const { item } of duplicates) rmSync(join(dir, `${item.id}.json`), { force: true });
+  return duplicates;
 }
 
 /**

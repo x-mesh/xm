@@ -991,4 +991,89 @@ describe('xm inbox after the 30-day archive', () => {
       if (existsSync(live)) expect(JSON.parse(readFileSync(live, 'utf8')).status).toBe('resolved');
     });
   });
+
+  function reopen({ home, cwd, live }, liveOverrides = {}) {
+    expect(runCli(['resolve', ID, '--summary', 's', '--verification', 'v'], { home, cwd }).status).toBe(0);
+    backdate(live);
+    expect(runCli(['list'], { home, cwd }).status).toBe(0);
+    writeFileSync(live, JSON.stringify({ ...closedItem, ...liveOverrides }));
+  }
+  const receiptFiles = (cwd) => readdirSync(join(cwd, '.xm', 'receipts')).sort();
+
+  test('a reopened copy of an archived item can be neither resolved nor dropped', () => {
+    withProject((ctx) => {
+      const { home, cwd, live } = ctx;
+      reopen(ctx);
+      for (const args of [['resolve', ID, '--summary', 's', '--verification', 'v'], ['drop', ID, '--summary', 's']]) {
+        const r = runCli(args, { home, cwd });
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain('already resolved');
+        expect(r.stderr).toContain('xm inbox dedupe');
+      }
+      expect(receiptFiles(cwd)).toEqual([`receipt-${ID}-resolved.json`]);
+      expect(JSON.parse(readFileSync(live, 'utf8')).status).toBe('delivered');
+    });
+  });
+
+  test('an opposite receipt blocks the transition even without an archived copy', () => {
+    withProject((ctx) => {
+      const { home, cwd, archived } = ctx;
+      reopen(ctx);
+      rmSync(archived);
+      const r = runCli(['drop', ID, '--summary', 's'], { home, cwd });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('already resolved');
+      expect(receiptFiles(cwd)).toEqual([`receipt-${ID}-resolved.json`]);
+    });
+  });
+
+  test('a transition that stopped after its receipt was saved finishes with that receipt', () => {
+    withProject(({ home, cwd, live }) => {
+      expect(runCli(['resolve', ID, '--summary', 'first', '--verification', 'v'], { home, cwd }).status).toBe(0);
+      writeFileSync(live, JSON.stringify(closedItem));
+      const r = runCli(['resolve', ID, '--summary', 'second', '--verification', 'v', '--json'], { home, cwd });
+      expect(r.status).toBe(0);
+      const { item } = JSON.parse(r.stdout);
+      expect(item).toMatchObject({ status: 'resolved', receipt: { summary: 'first', transport: 'pending' } });
+      expect(item.resolved_at).toBe(item.receipt.terminal_at);
+    });
+  });
+
+  test('dedupe lists reopened copies, and removes them only with --yes', () => {
+    withProject((ctx) => {
+      const { home, cwd, live, archived } = ctx;
+      reopen(ctx, { status: 'in_progress', mem_mesh: { pin_id: 'pin-2' } });
+      const unrelated = join(live, '..', 'toss-20260719-ffffffff.json');
+      writeFileSync(unrelated, JSON.stringify({ ...closedItem, id: 'toss-20260719-ffffffff' }));
+      const kept = readFileSync(archived, 'utf8');
+
+      const preview = JSON.parse(runCli(['dedupe', '--json'], { home, cwd }).stdout);
+      expect(preview).toMatchObject({ ok: true, removed: false });
+      expect(preview.items).toEqual([expect.objectContaining({ id: ID, status: 'in_progress', closed_as: 'resolved' })]);
+      expect(preview.items[0].mcp_calls).toBeUndefined();
+      expect(existsSync(live)).toBe(true);
+      expect(runCli(['dedupe'], { home, cwd }).stdout).toContain('--yes');
+
+      const done = JSON.parse(runCli(['dedupe', '--yes', '--json'], { home, cwd }).stdout);
+      expect(done.removed).toBe(true);
+      expect(done.items[0].mcp_calls).toEqual({ pin_complete: { pin_id: 'pin-2' } });
+      expect(existsSync(live)).toBe(false);
+      expect(existsSync(unrelated)).toBe(true);
+      expect(readFileSync(archived, 'utf8')).toBe(kept);
+      expect(JSON.parse(runCli(['dedupe', '--json'], { home, cwd }).stdout).items).toEqual([]);
+    });
+  });
+
+  test('take, resolve, and drop say that an archived item is already closed', () => {
+    withProject(({ home, cwd, live }) => {
+      writeFileSync(live, JSON.stringify({ ...closedItem, status: 'dismissed', resolved_at: expiredAt }));
+      for (const args of [['take', ID], ['resolve', ID, '--summary', 's', '--verification', 'v'], ['drop', ID, '--summary', 's']]) {
+        const r = runCli(args, { home, cwd });
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain(`${ID} was already dismissed (${expiredAt}) and archived`);
+      }
+      expect(runCli(['take', 'toss-unknown'], { home, cwd }).stderr).toContain('No inbox item');
+      expect(existsSync(join(cwd, '.xm', 'receipts'))).toBe(false);
+    });
+  });
 });

@@ -172,8 +172,10 @@ this machine with both, and whether each was delivered.
 2. Run `xm inbox remote-status <toss id> --pins-file <path> --json`. It reports
    `delivered`, `state` (`delivered`, `taken`, `resolved`, `dropped`, or `unknown`),
    `taken_by`, and `closed_by` (machine names). If this machine has the sender's outbox,
-   run it from that item's `project_path`: a delivery pin that the outbox lacks is recorded
-   there (`recorded_pin_id`), and `pending` drops the toss once its memory id is recorded too.
+   run it from that item's `project_path`. It records there a delivery pin that the outbox
+   lacks (`recorded_pin_id`) and the receiver's state (`recorded_state`). `pending` drops the
+   toss when the outbox holds a receiver state, or both the pin id and the memory id. A
+   recorded state proves delivery only: the outcome still needs the receipt (step 7).
 3. `unknown` means no pin carries the toss id tag. Tosses delivered before the tag existed
    report `unknown` even when they were delivered. Say that instead of reporting a loss.
    Delivery pins do not name the sender, so pins cannot list "everything I sent" on
@@ -196,6 +198,11 @@ resend ("pending", "못 보낸 toss 다시 보내줘"):
    the error and ask the user. Never pick a target for it.
 2. Run every `record` from the outbox owner's directory (`cd <project_path> && xm inbox
    record ...`), because `record` writes only to the `.xm/outbox` of its cwd.
+   Before you resend an item, do steps 1 and 2 of "Check What Happened to a Toss" for it
+   from `project_path`. Then run `pending` again and continue only with the items that it
+   still lists: the receiver can already hold, or have closed, a toss that looks unsent.
+   Never resend an item for which `remote-status` reported `taken`, `resolved`, or
+   `dropped`, even when `pending` still lists it: the outbox write failed, so report that.
 3. When `add` is next, check whether a previous run stored the body without recording it.
    Call `mcp__mem-mesh__search(query=<id>, project_id=<mem_mesh_project_id>, limit=20,
    read_view="raw", response_format="full")`, write the whole response to a file, and run

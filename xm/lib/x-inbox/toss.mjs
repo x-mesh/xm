@@ -431,6 +431,16 @@ function remoteTarget(id) {
 const PENDING_STATUSES = new Set(['captured', 'delivered']);
 
 /**
+ * True when both mem-mesh calls are recorded, or when the receiver left a
+ * state pin (`remote_state`, see state.mjs): it cannot take, resolve, or drop
+ * a toss that never arrived. Evidence of delivery only, never of the outcome,
+ * which needs a receipt.
+ */
+export function isDelivered(item) {
+  return Boolean((item?.mem_mesh?.pin_id && item.mem_mesh.memory_id) || item?.remote_state?.state);
+}
+
+/**
  * Decide whether an outbox item still needs mem-mesh delivery, and rebuild
  * the MCP arguments for the missing half. Pure apart from the registry read
  * in the legacy fallback below.
@@ -453,12 +463,11 @@ const PENDING_STATUSES = new Set(['captured', 'delivered']);
  * }}
  */
 export function pendingDelivery(item) {
-  if (!item || !PENDING_STATUSES.has(item.status)) return null;
+  if (!item || !PENDING_STATUSES.has(item.status) || isDelivered(item)) return null;
   const memMesh = item.mem_mesh ?? {};
   const missing = [];
   if (!memMesh.pin_id) missing.push('pin_add');
   if (!memMesh.memory_id) missing.push('add');
-  if (missing.length === 0) return null;
 
   const base = {
     id: item.id, title: item.title, created_at: item.created_at, to_project: item.to_project, missing,
