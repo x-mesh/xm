@@ -102,11 +102,20 @@ function isAncestor(cwd, commit, of) {
 function missingWork(session, records, ids) {
   const { root } = session;
   const settled = session.plan.tasks.filter((task) => settledForPlan(records, task));
+  // A later task that lists the same files can have undone them. Its work is in the root when one
+  // of its other files is not at its baseline.
+  const undidFiles = (later, task) => {
+    if (!later.expected_files.some((file) => task.expected_files.includes(file))) return false;
+    const others = later.expected_files.filter((file) => !task.expected_files.includes(file));
+    const now = hashFiles(root, others);
+    return others.some((file) => now[file] !== records[later.id].baseline_files?.[file]);
+  };
   return settled.filter((task) => {
     if (!ids.has(task.id)) return false;
     const { baseline_files: baseline, lane } = records[task.id];
     if (lane?.merge_commit) {
       if (isAncestor(root, lane.merge_commit, 'HEAD')) return false;
+      if (settled.some((later) => startsAfter(session.plan, later.id).has(task.id) && undidFiles(later, task))) return false;
     } else if (settled.some((other) => other !== task && other.expected_files.some((file) => task.expected_files.includes(file)))) return false;
     const current = hashFiles(root, task.expected_files);
     return task.expected_files.every((file) => current[file] === baseline?.[file]);

@@ -1133,6 +1133,32 @@ describe('xm build progress lanes: the root changes its branch', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  for (const [name, later, starts] of [['starts when a later task of a squashed branch undid a lane on purpose', 'squashed', true], ['does not start when only the work before that lane is in the branch', 'missing', false]]) {
+    test('a lane ' + name, () => {
+      const plan = dispatchPlan();
+      plan.tasks.push({ ...plan.tasks[0], id: 'F', title: 'F', depends_on: ['C'], expected_files: ['src/f.txt'] });
+      plan.steps[2].push('F');
+      const ctx = setupDispatch(plan);
+      const mergeC = () => {
+        const path = startLane(ctx, 'C');
+        if (later === 'squashed') rmSync(join(path, 'src', 'a.txt'));
+        laneMerged(ctx, 'C', path, 'c\n');
+      };
+      try {
+        if (later === 'squashed') {
+          elsewhere(ctx, () => { laneMerged(ctx, 'A', startLane(ctx, 'A'), 'a\n'); mergeC(); });
+          git(ctx.cwd, 'merge', '-q', '--squash', 'other');
+          git(ctx.cwd, 'commit', '-qm', 'squashed');
+        } else {
+          laneMerged(ctx, 'A', startLane(ctx, 'A'), 'a\n');
+          elsewhere(ctx, mergeC);
+        }
+        if (starts) startLane(ctx, 'F');
+        else refused(progress(ctx, 'start', 'F'), 'C');
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
   test('a lane starts when a later task undid the files of a root task on purpose', () => {
     const plan = envelope();
     const task = (id, depends_on, file, verify) => ({ ...plan.tasks[0], id, title: id, depends_on, expected_files: file, verify_commands: [verify] });
