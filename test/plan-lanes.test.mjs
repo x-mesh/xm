@@ -372,6 +372,19 @@ describe('xm build progress lanes', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  test('the merge lock is held while the commands run again in the root', () => {
+    const lock = '.xm/plan/' + RUN + '/merge.lock';
+    const ctx = setup(envelope({ aVerify: ['test ! -d .xm || { sleep 0.3; test -f ' + lock + '; }'] }));
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      writeFileSync(join(ctx.cwd, 'note.txt'), 'n\n');
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(existsSync(join(ctx.cwd, lock))).toBe(false);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
   test('a merge in progress in the root is refused and not aborted', () => {
     const ctx = setup();
     try {
