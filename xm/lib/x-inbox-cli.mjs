@@ -45,10 +45,10 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { toss, describeCapture, pendingDelivery } from './x-inbox/toss.mjs';
+import { toss, describeCapture, pendingDelivery, isDelivered } from './x-inbox/toss.mjs';
 import { loadRegistry } from './x-projects-registry.mjs';
 import {
-  buildStatePinAdd, sharedStateFor, applyRemoteStates, pinsFromResponse, remoteStatus, machineName,
+  buildStatePinAdd, sharedStateFor, applyRemoteStates, parseStatePin, pinsFromResponse, remoteStatus, machineName,
 } from './x-inbox/state.mjs';
 import {
   list as listLedger, take, InboxItemNotFoundError, InboxClaimedError,
@@ -290,8 +290,8 @@ async function stateCmd(args) {
 /**
  * Sender-side status of one toss, read from the target's pins tagged with
  * the toss id. Needs no outbox, so it works on any machine. When this cwd's
- * outbox holds the toss without a pin id, the delivery pin seen here is
- * recorded, or `pending` keeps reporting a delivered toss. Never a receipt.
+ * outbox holds the toss, a missing delivery pin id and the receiver's state
+ * are recorded, or `pending` keeps reporting a delivered toss. Never a receipt.
  */
 async function remoteStatusCmd(args) {
   const tossId = args[0];
@@ -306,6 +306,7 @@ async function remoteStatusCmd(args) {
   const sent = readLedger(outboxDirFor(cwd)).find((item) => item.id === tossId);
   const seenPinId = status.delivery_pins.find((pin) => pin.pin_id)?.pin_id;
   let recordedPinId;
+  let recordedState;
   if (sent && !sent.mem_mesh?.pin_id && seenPinId) {
     try {
       recordMemMesh(outboxDirFor(cwd), tossId, { pin_id: seenPinId }, { cwd });
@@ -315,13 +316,23 @@ async function remoteStatusCmd(args) {
       process.stderr.write(`xm inbox remote-status: delivery pin ${seenPinId} not recorded in the outbox: ${err.message}\n`);
     }
   }
+  if (sent) {
+    try {
+      const own = pins.filter((pin) => parseStatePin(pin)?.toss_id === tossId);
+      recordedState = applyRemoteStates(outboxDirFor(cwd), own, { cwd }).find((report) => report.changed)?.state;
+    } catch (err) {
+      // Same read-only outbox as above.
+      process.stderr.write(`xm inbox remote-status: receiver state ${status.state} not recorded in the outbox: ${err.message}\n`);
+    }
+  }
   if (hasFlag(args, '--json')) {
-    process.stdout.write(`${JSON.stringify({ ok: true, ...status, recorded_pin_id: recordedPinId }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: true, ...status, recorded_pin_id: recordedPinId, recorded_state: recordedState }, null, 2)}\n`);
     return 0;
   }
   const who = status.closed_by ? ` by ${status.closed_by}` : status.taken_by.length ? ` on ${status.taken_by.join(', ')}` : '';
   process.stdout.write(`${tossId}: ${status.state}${who}\n`);
   if (recordedPinId) process.stdout.write(`recorded delivery pin: ${recordedPinId}\n`);
+  if (recordedState) process.stdout.write(`recorded receiver state: ${recordedState}\n`);
   return 0;
 }
 
@@ -353,7 +364,7 @@ async function sentCmd(args) {
         mem_mesh_project_id: item.delivery_target_project ?? null,
         status: item.status,
         created_at: item.created_at,
-        delivered: Boolean(item.mem_mesh?.pin_id && item.mem_mesh?.memory_id),
+        delivered: isDelivered(item),
         receipt: item.receipt?.state ?? null,
       });
     }
