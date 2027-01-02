@@ -296,6 +296,29 @@ export function writeLedgerIfAbsent(dir, item, opts = {}) {
 }
 
 /**
+ * Move an item file between two owned ledger dirs in one rename, so the item
+ * is never in both dirs and a newer copy in `toDir` is never replaced by a
+ * snapshot that this process read earlier.
+ *
+ * @returns {boolean} false when another process moved or removed it first
+ */
+export function moveLedgerItem(fromDir, toDir, id, opts = {}) {
+  if (!isValidLedgerId(id)) throw new TypeError(`moveLedgerItem: "id" must match ${ID_PATTERN} (got ${JSON.stringify(id)})`);
+  const cwd = opts.cwd ?? process.cwd();
+  const from = openOwnedLedgerDir(fromDir, cwd);
+  const to = openOwnedLedgerDir(toDir, cwd);
+  assertStableOwnedLedgerDir(from);
+  assertStableOwnedLedgerDir(to);
+  try {
+    renameSync(join(from.absDir, `${id}.json`), join(to.absDir, `${id}.json`));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  }
+  return true;
+}
+
+/**
  * Merge `patch` (a subset of `{ pin_id, memory_id }`) into an existing ledger
  * item's `mem_mesh` field and write it back — the write-back half of the
  * capture/transport split (t11): this codebase's CLI never calls mem-mesh

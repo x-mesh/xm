@@ -38,8 +38,7 @@
  *     would need a read-modify-write of the whole file, re-introducing the
  *     exact unbounded-single-file growth (and lock contention) this task
  *     exists to avoid. Per-item files make each archive operation an
- *     independent, idempotent, atomically-renamed write via the SAME
- *     `writeLedger()` this module imports (no new write path, no new schema).
+ *     independent, idempotent, atomic rename (no new schema).
  *   - Placing it directly as a `.json` file inside the ledger dir (rejected):
  *     `readLedger()` (ledger.mjs) globs every `*.json` file in the directory
  *     it's given and JSON.parses each one as an item. A bare archive file
@@ -72,10 +71,9 @@
  * unconditionally on every invocation, no debouncing required.
  */
 
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { readLedger, writeLedger } from './ledger.mjs';
+import { readLedger, moveLedgerItem } from './ledger.mjs';
 
 /** Default retention window in days. Exposed as a named export (not just a
  * magic number below) so a future config layer (`xm config`) can override it
@@ -183,17 +181,15 @@ export function readArchive(ledgerDir) {
  * `/xm:inbox` subcommand before it acts on the ledger — see file header for
  * why this can't live inside `readLedger()` itself.
  *
- * Write-then-delete ordering: each item is written to the archive location
- * BEFORE its source file is removed, so a crash/throw mid-sweep can only
- * leave a duplicate (item present in both places — harmless, next sweep
- * just re-archives-and-deletes, `writeLedger` is idempotent per id), never a
- * lost item.
+ * Each item is moved by one rename: a crash mid-sweep leaves it in exactly
+ * one place, and a parallel sweep that loses the rename cannot write its
+ * older snapshot over a receipt delivery recorded in the archive meanwhile.
  *
  * @param {string} ledgerDir - e.g. `.xm/inbox` (absolute or cwd-relative)
  * @param {object} [opts]
  * @param {Date | string} [opts.now] - defaults to `new Date()`
  * @param {number} [opts.retentionDays] - defaults to DEFAULT_RETENTION_DAYS
- * @param {string} [opts.cwd] - ownership-check cwd, forwarded to writeLedger
+ * @param {string} [opts.cwd] - ownership-check cwd, forwarded to moveLedgerItem
  *   (see ledger.mjs assertOwnedLedgerDir); defaults to process.cwd()
  * @returns {{ archivedIds: string[], keptItems: object[] }}
  */
@@ -208,10 +204,7 @@ export function archiveExpired(ledgerDir, opts = {}) {
 
   const archivedIds = [];
   for (const item of archive) {
-    writeLedger(archiveDirFor(ledgerDir), item, { cwd });
-    // `force`: a parallel sweep of the same ledger can remove the file first.
-    rmSync(join(ledgerDir, `${item.id}.json`), { force: true });
-    archivedIds.push(item.id);
+    if (moveLedgerItem(ledgerDir, archiveDirFor(ledgerDir), item.id, { cwd })) archivedIds.push(item.id);
   }
   return { archivedIds, keptItems: keep };
 }

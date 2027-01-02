@@ -913,9 +913,19 @@ describe('xm inbox after the 30-day archive', () => {
     }
   }
 
+  const expiredAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+
   function backdate(path) {
     const item = JSON.parse(readFileSync(path, 'utf8'));
-    writeFileSync(path, JSON.stringify({ ...item, resolved_at: '2026-07-20T00:00:00.000Z' }));
+    writeFileSync(path, JSON.stringify({ ...item, resolved_at: expiredAt }));
+  }
+
+  function runWithPreload(args, { home, cwd, script }) {
+    const preload = join(home, 'parallel-sweep.cjs');
+    writeFileSync(preload, `const fs = require('fs');\n${script}\nrequire('module').syncBuiltinESMExports();\n`);
+    return spawnSync('node', ['--require', preload, CLI_PATH, ...args], {
+      encoding: 'utf8', env: { ...process.env, HOME: home, MEM_MESH_PROJECT_ID: 'receiver-mesh' }, cwd, timeout: 10000,
+    });
   }
 
   test('a pending receipt can still be retried in full, recorded, and read', () => {
@@ -938,29 +948,47 @@ describe('xm inbox after the 30-day archive', () => {
     });
   });
 
-  test('a sweep succeeds when a parallel sweep removes the source file first', () => {
+  test('a sweep that loses to a parallel sweep keeps the receipt delivery recorded in between', () => {
     withProject(({ home, cwd, live, archived }) => {
-      writeFileSync(live, JSON.stringify({ ...closedItem, status: 'resolved', resolved_at: '2026-07-20T00:00:00.000Z' }));
-      const preload = join(home, 'parallel-sweep.cjs');
-      writeFileSync(preload, `
-        const fs = require('fs');
-        const unlink = fs.unlinkSync;
-        for (const name of ['unlinkSync', 'rmSync']) {
-          const original = fs[name];
-          fs[name] = (path, ...rest) => {
-            if (String(path).endsWith('/inbox/${ID}.json')) { unlink(path); console.error('parallel sweep won'); }
-            return original(path, ...rest);
-          };
-        }
-        require('module').syncBuiltinESMExports();
-      `);
-      const r = spawnSync('node', ['--require', preload, CLI_PATH, 'list'], {
-        encoding: 'utf8', env: { ...process.env, HOME: home }, cwd, timeout: 10000,
-      });
+      const receipt = { toss_id: ID, transport: 'pending' };
+      const closed = { ...closedItem, status: 'resolved', resolved_at: expiredAt, receipt };
+      writeFileSync(live, JSON.stringify(closed));
+      const recorded = JSON.stringify({ ...closed, receipt: { ...receipt, transport: 'delivered', memory_id: 'memory-1' } });
+      const r = runWithPreload(['list'], { home, cwd, script: `
+        const read = fs.readFileSync;
+        let raced = false;
+        fs.readFileSync = (path, ...rest) => {
+          const content = read(path, ...rest);
+          if (!raced && String(path).endsWith('/inbox/${ID}.json')) {
+            raced = true;
+            fs.mkdirSync(${JSON.stringify(join(archived, '..'))}, { recursive: true });
+            fs.writeFileSync(${JSON.stringify(archived)}, ${JSON.stringify(recorded)});
+            fs.unlinkSync(path);
+            console.error('parallel sweep won');
+          }
+          return content;
+        };` });
       expect(r.stderr).toBe('parallel sweep won\n');
       expect(r.status).toBe(0);
       expect(existsSync(live)).toBe(false);
-      expect(existsSync(archived)).toBe(true);
+      expect(JSON.parse(readFileSync(archived, 'utf8')).receipt).toMatchObject({ transport: 'delivered', memory_id: 'memory-1' });
+    });
+  });
+
+  test('materialize does not reopen an item that a parallel sweep archives while it runs', () => {
+    withProject(({ home, cwd, live, archived }) => {
+      writeFileSync(live, JSON.stringify({ ...closedItem, status: 'resolved', resolved_at: expiredAt }));
+      const body = JSON.stringify({ ...closedItem, to_project: 'receiver-mesh', mem_mesh: {} });
+      const r = runWithPreload(['materialize', '--content', body, '--json'], { home, cwd, script: `
+        const link = fs.linkSync;
+        const sweep = () => {
+          fs.mkdirSync(${JSON.stringify(join(archived, '..'))}, { recursive: true });
+          fs.renameSync(${JSON.stringify(live)}, ${JSON.stringify(archived)});
+        };
+        fs.linkSync = (from, to) => { sweep(); return link(from, to); };` });
+      expect(r.status).toBe(0);
+      expect(JSON.parse(r.stdout)).toMatchObject({ created: false, item: { status: 'resolved' } });
+      if (existsSync(live)) expect(JSON.parse(readFileSync(live, 'utf8')).status).toBe('resolved');
     });
   });
 });

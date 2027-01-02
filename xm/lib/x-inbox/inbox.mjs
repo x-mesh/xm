@@ -155,12 +155,12 @@ export function materializeMemory(dir, memoryContent, opts = {}) {
   if (typeof opts.pinId === 'string' && opts.pinId.length > 0) mem_mesh.pin_id = opts.pinId;
   const item = { ...payload, status: 'delivered', mem_mesh };
   assertOwnedLedgerDir(archiveDirFor(inboxDir), cwd);
-  // Read live before archive: the sweep writes the archive copy before it
-  // removes the live file, so this order cannot miss an item in transit.
-  if (!readLedger(inboxDir).some((entry) => entry.id === item.id)) {
-    const archived = readArchive(inboxDir).find((entry) => entry.id === item.id);
-    if (archived) return { item: archived, created: false };
-  }
+  // Read live before archive: the sweep moves an item in one rename, so this
+  // order cannot miss one in transit. Return a live item without a write: the
+  // sweep can archive it at any moment, and a create would then reopen it.
+  const live = readLedger(inboxDir).find((entry) => entry.id === item.id);
+  const existing = live ?? readArchive(inboxDir).find((entry) => entry.id === item.id);
+  if (existing) return { item: existing, created: false };
   // `writeLedgerIfAbsent` performs the duplicate check atomically. A second
   // materialization can race with another session's take/resolve, but it may
   // only return that local state — never overwrite it with `delivered`.
