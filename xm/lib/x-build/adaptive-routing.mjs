@@ -959,7 +959,17 @@ function take(args, name, fallback = null) {
   return args.find((arg) => arg.startsWith(prefix))?.slice(prefix.length) ?? fallback;
 }
 
-function has(args, name) { return args.includes(`--${name}`); }
+function has(args, name) {
+  const option = `--${name}`;
+  const given = new Set(args
+    .filter((arg) => arg === option || arg.startsWith(`${option}=`))
+    .map((arg) => (arg === option ? 'true' : arg.slice(option.length + 1))));
+  for (const value of given) {
+    if (value !== 'true' && value !== 'false') throw new Error(`${option} accepts only true or false (got "${value}")`);
+  }
+  if (given.size > 1) throw new Error(`${option} is given as both true and false`);
+  return given.has('true');
+}
 // A trailing `--plan` with no value would otherwise read as "no override" and confirm the default.
 function modelOption(args, name) {
   const value = take(args, name);
@@ -992,14 +1002,43 @@ const ROUTE_HELP = {
   report: '[--class <id>]',
 };
 
+// The verbs whose result looks valid when an option is dropped: a route without its risk
+// flag, or the default model in place of the one the user chose.
+const ROUTE_STRICT_OPTIONS = {
+  decide: {
+    values: ['kind', 'scope', 'files', 'risk', 'failure-modes', 'gates', 'class'],
+    flags: ['independent', 'shared', 'shared-state', 'public-contract', 'external-dependency', 'data-migration', 'security-sensitive', 'json'],
+  },
+  confirm: { values: ['decision-id', 'host', 'session-model', 'plan', 'exec', 'source'], flags: ['json'] },
+  models: { values: ['host', 'session-model', 'plan', 'exec'], flags: ['json'] },
+};
+
+function rejectUnreadArguments(verb, args) {
+  const known = ROUTE_STRICT_OPTIONS[verb];
+  if (!known) return;
+  for (let index = 1; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg.startsWith('--')) {
+      throw new Error(`unexpected argument: "${arg}" (see xm build route ${verb} --help)`);
+    }
+    const [name] = arg.slice(2).split('=', 1);
+    const takesValue = known.values.includes(name);
+    if (!takesValue && !known.flags.includes(name)) {
+      throw new Error(`unknown option: --${name} (see xm build route ${verb} --help)`);
+    }
+    if (takesValue && !arg.includes('=') && !args[index + 1]?.startsWith('--')) index += 1;
+  }
+}
+
 export function cmdAdaptiveRoute(args) {
   const [verb] = args;
-  const json = has(args, 'json');
-  if (has(args, 'help') || args.includes('-h')) {
-    console.log(ROUTE_HELP[verb] ? `Usage: xm build route ${verb} ${ROUTE_HELP[verb]}` : ROUTE_USAGE);
-    return null;
-  }
   try {
+    const json = has(args, 'json');
+    if (has(args, 'help') || args.includes('-h')) {
+      console.log(ROUTE_HELP[verb] ? `Usage: xm build route ${verb} ${ROUTE_HELP[verb]}` : ROUTE_USAGE);
+      return null;
+    }
+    rejectUnreadArguments(verb, args);
     if (verb === 'decide') {
       const files = list(take(args, 'files'));
       const classification = classifyAdaptiveTask({

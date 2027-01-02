@@ -1030,4 +1030,51 @@ describe('adaptive route model confirmation', () => {
     const recorded = readAdaptiveRoutingEvents().find((row) => row.decision_id === decision.decision_id);
     expect(recorded.model_confirmation_required).toBe(true);
   });
+
+  const DECIDE = ['decide', '--kind', 'bugfix', '--scope', 'bounded', '--files', 'a.mjs,b.mjs', '--risk', 'low', '--failure-modes', '2', '--gates', 'test,boundary'];
+  const RISK_FLAGS = ['public-contract', 'external-dependency', 'data-migration', 'security-sensitive', 'shared', 'shared-state'];
+
+  test.each(RISK_FLAGS)('CLI decide reads --%s=true like the bare flag and =false like its absence', (flag) => {
+    const route = (...extra) => JSON.parse(runCli([...DECIDE, '--independent=true', ...extra]).stdout).route;
+    expect(route()).toBe('direct');
+    expect(route(`--${flag}`)).toBe('planned');
+    expect(route(`--${flag}=true`)).toBe('planned');
+    expect(route(`--${flag}=false`)).toBe('direct');
+  });
+
+  test.each([
+    [['--public-contract=yes'], '--public-contract accepts only true or false (got "yes")'],
+    [['--security-sensitive='], '--security-sensitive accepts only true or false (got "")'],
+    [['--shared', '--shared=false'], '--shared is given as both true and false'],
+    [['--security'], 'unknown option: --security'],
+    [['--public_contract=true'], 'unknown option: --public_contract'],
+    [['--independent', 'false'], 'unexpected argument: "false"'],
+    [['--class', '--security'], 'unknown option: --security'],
+  ])('CLI decide refuses %j and records no decision', async (extra, message) => {
+    const { adaptiveRoutingPath } = await import('../x-build/lib/x-build/adaptive-routing.mjs');
+    const result = runCli([...DECIDE, '--independent', ...extra]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain(`❌ ${message}`);
+    expect(existsSync(adaptiveRoutingPath())).toBe(false);
+  });
+
+  test('CLI confirm and models refuse a misspelled model option instead of using the default', async () => {
+    const { readAdaptiveRoutingEvents } = await import('../x-build/lib/x-build/adaptive-routing.mjs');
+    const { decision_id: id } = JSON.parse(runCli([...DECIDE, '--independent']).stdout);
+    const host = ['--host', 'claude', '--session-model', 'unknown'];
+    for (const args of [['confirm', '--decision-id', id, ...host, '--exce', 'haiku', '--source', 'args'], ['models', ...host, '--exce', 'haiku']]) {
+      const result = runCli(args);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('unknown option: --exce');
+    }
+    expect(readAdaptiveRoutingEvents()).toHaveLength(1);
+  });
+
+  test.each(['decide', 'confirm', 'models'])('CLI %s accepts every option that its help names', (verb) => {
+    const options = new Set(runCli([verb, '--help']).stdout.match(/--[a-z][a-z-]*/g));
+    expect(options.size).toBeGreaterThan(3);
+    for (const option of [...options, '--json']) {
+      expect(runCli([verb, option]).stderr).not.toContain('unknown option');
+    }
+  });
 });
