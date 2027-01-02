@@ -922,7 +922,7 @@ describe('xm build progress next', () => {
     }, TIMEOUT);
   }
 
-  for (const [name, body] of [['leaves unstaged', ''], ['stages', 'git add z.txt\n'], ['stages and then reverts in the working tree', 'git add z.txt\necho z1 > z.txt\n']]) {
+  for (const [name, body] of [['leaves unstaged', ''], ['stages', 'git add z.txt\n'], ['stages and then reverts in the working tree', 'git add z.txt\necho z1 > z.txt\n'], ['stages beside an unmerged entry of its own', 'git add z.txt\nh=$(git hash-object -w z.txt)\nprintf "0 $h\\tsrc/keep.txt\\n100644 $h 1\\tsrc/keep.txt\\n100644 $h 2\\tsrc/keep.txt\\n100644 $h 3\\tsrc/keep.txt\\n" | git update-index --index-info\n']]) {
     test('an edit that a rejecting hook ' + name + ' stays in the lane until the named command drops it', () => {
       const ctx = setupDispatch(dispatchPlan());
       try {
@@ -931,7 +931,7 @@ describe('xm build progress next', () => {
         const rejected = progress(ctx, 'verify', 'A');
         expect(rejected.code).toBe(1);
         expect(rejected.stderr).toContain('lint failed');
-        expect(rejected.stderr).toContain('would be lost: z.txt');
+        expect(rejected.stderr).toMatch(/would be lost: .*z\.txt/);
         expect(hasMergeHead(lane)).toBe(true);
         expect(git(lane, 'diff', 'HEAD', '--', 'z.txt') + git(lane, 'diff', '--cached', '--', 'z.txt')).toContain('+formatted');
         rmSync(path);
@@ -945,6 +945,19 @@ describe('xm build progress next', () => {
       } finally { cleanup(ctx); }
     }, TIMEOUT);
   }
+
+  test('a rejected update is undone when the lane branch sets its own merge strategy', () => {
+    const ctx = setupDispatch(dispatchPlan());
+    try {
+      const lane = laneBehindRoot(ctx);
+      git(lane, 'config', 'branch.' + git(lane, 'branch', '--show-current') + '.mergeOptions', '-s ours');
+      addHook(ctx, 'pre-merge-commit', 'echo "lint failed" >&2\nexit 1\n');
+      const rejected = progress(ctx, 'verify', 'A');
+      expect(rejected.code).toBe(1);
+      expect(rejected.stderr).toContain('The merge was undone');
+      expect(hasMergeHead(lane)).toBe(false);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
 
   test('a conflict that rerere resolves in the index is still reported as merge_conflict', () => {
     const ctx = setupDispatch(dispatchPlan());

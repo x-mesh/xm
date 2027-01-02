@@ -333,25 +333,27 @@ function updateLane(session, task, record, json) {
   const head = gitHead(session.root);
   if (isAncestor(lane.path, head, 'HEAD')) return;
   commitLane(session, task, lane, again);
-  // rerere.autoUpdate would stage a remembered resolution, and the conflict would look resolved.
-  const merged = gitWithHooks(lane.path, ['-c', 'rerere.autoUpdate=false', 'merge', '--no-ff', '-m', 'chore(lane): update from the root (' + task.id + ')', head]);
+  // A merge without a commit runs no hook, so what it leaves is the conflict or the merge result
+  // itself. rerere.autoUpdate would stage a remembered resolution and hide the conflict.
+  const trial = git(lane.path, ['-c', 'rerere.autoUpdate=false', 'merge', '--no-ff', '--no-commit', head]);
+  const conflict = Boolean(gitOut(lane.path, ['ls-files', '--unmerged']).trim());
+  const expected = conflict ? null : gitOut(lane.path, ['write-tree']).trim();
+  if (hasMergeHead(lane.path)) gitOut(lane.path, ['merge', '--abort']);
+  if (conflict) return reportConflict(session, task, record, String(trial.stdout || trial.stderr).trim(), json);
+  const failed = (result) => 'merging the root into lane ' + lane.path + ' failed: ' + String(result.stdout || result.stderr || result.error?.message || '').trim();
+  if (trial.error || trial.status !== 0) fail(failed(trial));
+  const merged = gitWithHooks(lane.path, ['merge', '--no-ff', '-m', 'chore(lane): update from the root (' + task.id + ')', head]);
   if (!merged.error && merged.status === 0) return;
-  const detail = String(merged.stdout || merged.stderr || merged.error?.message || '').trim();
-  if (!hasMergeHead(lane.path)) fail('merging the root into lane ' + lane.path + ' failed: ' + detail);
-  // MERGE_HEAD alone is no conflict: a hook or a signing program that rejects the merge commit
-  // leaves it too. Only a conflict leaves unmerged files.
-  if (!gitOut(lane.path, ['ls-files', '--unmerged']).trim()) return rejectedUpdate(lane, merged, head, again);
-  gitOut(lane.path, ['merge', '--abort']);
-  return reportConflict(session, task, record, detail, json);
+  if (!hasMergeHead(lane.path)) fail(failed(merged));
+  return rejectedUpdate(lane, merged, expected, again);
 }
 
 // Undoes a merge without a conflict that git did not commit. `git merge --abort` drops staged
 // edits without a word and can refuse unstaged ones, so it runs only when the lane holds nothing
 // but the merge result: a hook or another process can have edited files meanwhile.
-function rejectedUpdate(lane, merged, head, again) {
+function rejectedUpdate(lane, merged, expected, again) {
   const reason = [merged.stdout, merged.stderr, merged.error?.message].map((text) => String(text || '').trim()).filter(Boolean).join('\n');
   const failed = 'merging the root into lane ' + lane.path + ' has no conflict, but git did not commit it: ' + reason;
-  const expected = gitOut(lane.path, ['merge-tree', '--write-tree', 'HEAD', head]).trim();
   const edited = [[], ['--cached']].flatMap((side) => gitOut(lane.path, ['diff', '--name-only', '--no-renames', '-z', ...side, expected]).split('\0').filter(Boolean));
   if (edited.length) fail(failed + '\nThe merge is still in progress in the lane, because edits made during it would be lost: ' + [...new Set(edited)].join(', ') + '. Fix the cause and save what you need, then drop the merge and these edits with `' + dropMergeCommand(lane) + '` and run `' + again + '`');
   gitOut(lane.path, ['merge', '--abort']);
