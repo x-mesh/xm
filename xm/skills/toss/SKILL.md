@@ -201,6 +201,8 @@ resend ("pending", "못 보낸 toss 다시 보내줘"):
    Before you resend an item, do steps 1 and 2 of "Check What Happened to a Toss" for it
    from `project_path`. Then run `pending` again and continue only with the items that it
    still lists: the receiver can already hold, or have closed, a toss that looks unsent.
+   Never resend an item for which `remote-status` reported `taken`, `resolved`, or
+   `dropped`, even when `pending` still lists it: the outbox write failed, so report that.
 3. When `add` is next, check whether a previous run stored the body without recording it.
    Call `mcp__mem-mesh__search(query=<id>, project_id=<mem_mesh_project_id>, limit=20,
    read_view="raw", response_format="full")`, write the whole response to a file, and run
