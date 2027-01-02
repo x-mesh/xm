@@ -892,6 +892,47 @@ describe('adaptive runtime routing', () => {
       expect(after.blockers).not.toContain('unresolved_verification_failure');
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
+
+  for (const { phase, verifyFallback, recorded } of [
+    { phase: 'started', verifyFallback: false, recorded: false },
+    { phase: 'verified', verifyFallback: true, recorded: false },
+    { phase: 'started and already recorded', verifyFallback: false, recorded: true },
+  ]) {
+    test(`abandoning a ${phase} planned fallback leaves exactly one failed outcome for the direct attempt`, async () => {
+      const module = await import('../x-build/lib/x-build/adaptive-routing.mjs');
+      const cwd = fixtureRepo();
+      try {
+        const decision = module.decideAdaptiveRoute(eligible);
+        module.recordAdaptiveDecision(decision);
+        const id = { decision_id: decision.decision_id };
+        module.startAdaptiveRun({
+          ...id, cwd, expected_files: ['src/value.mjs'],
+          gate_commands: ['test=! grep -q BAD src/value.mjs', 'boundary=true'],
+        });
+        writeFileSync(join(cwd, 'src', 'value.mjs'), 'BAD\n');
+        expect(module.verifyAdaptiveRun(id).passed).toBe(false);
+        git(cwd, ['checkout', '--', 'src/value.mjs']);
+        module.startAdaptiveRun({ ...id, cwd, fallback: true });
+        if (verifyFallback) {
+          writeFileSync(join(cwd, 'src', 'value.mjs'), 'export const value = 2;\n');
+          expect(module.verifyAdaptiveRun(id).passed).toBe(true);
+          git(cwd, ['checkout', '--', 'src/value.mjs']);
+        }
+        if (recorded) {
+          module.recordAdaptiveOutcome({
+            ...id, task_class: decision.task_class, selected_route: 'direct', outcome: 'failed', quality_passed: false,
+          });
+        }
+        expect(module.abandonAdaptiveRun(id).status).toBe('abandoned');
+
+        const events = module.readAdaptiveRoutingEvents();
+        const outcomes = events.filter((row) => row.type === 'adaptive_route_outcome' && row.decision_id === decision.decision_id);
+        expect(outcomes).toHaveLength(1);
+        expect(outcomes[0]).toMatchObject({ outcome: 'failed', quality_passed: false });
+        expect(module.decideAdaptiveRoute(eligible, events).blockers).not.toContain('unresolved_verification_failure');
+      } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+  }
 });
 
 describe('adaptive route model confirmation', () => {
