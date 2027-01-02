@@ -47,9 +47,9 @@ const queued = (loop) => loop.candidates.filter((candidate) => !loop.rounds.some
 /** Removes a worktree also when an interrupted git command left only a part of it. */
 function removeWorktree(main, worktree) {
   rmSync(worktree, { recursive: true, force: true });
-  // Twice --force: an interrupted `git worktree add` leaves its entry locked, and prune keeps locked entries.
-  const removed = spawnSync('git', ['worktree', 'remove', '--force', '--force', worktree], { cwd: main, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
-  if (removed.status !== 0 && !/is not a working tree/.test(removed.stderr)) throw new Error(`could not remove ${worktree}: ${removed.stderr}`);
+  // Twice --force: git locks a worktree while it creates it. This fails when git does not know the worktree, which is fine.
+  spawnSync('git', ['worktree', 'remove', '--force', '--force', worktree], { cwd: main });
+  git(['worktree', 'prune'], main);
 }
 
 /**
@@ -82,8 +82,9 @@ function lastActivity(round) {
   const files = git(['ls-files', '-z', '--modified', '--others', '--exclude-standard'], round.worktree).split('\0').filter(Boolean).map((name) => join(round.worktree, name));
   if (existsSync(records)) files.push(...readdirSync(records).map((name) => join(records, name)));
   const times = files.map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
-  const latest = Math.max(Date.parse(round.started_at), Number(git(['log', '-1', '--format=%ct'], round.worktree)) * 1000, ...times);
-  return Math.min(latest, Date.now()); // a file can carry a date from a clock that runs ahead
+  times.push(Number(git(['log', '-1', '--format=%ct'], round.worktree)) * 1000);
+  // A time from a clock that runs ahead says nothing about the work here.
+  return Math.max(Date.parse(round.started_at), ...times.map(Math.floor).filter((time) => time <= Date.now()));
 }
 
 /** How many of the last rounds match. */
@@ -223,13 +224,13 @@ function next(args) {
   return { code: 0, result: { ...result, worktree_exists: existsSync(result.worktree) } };
 }
 
-/** `isCurrent` tells whether a commit holds the final content of the branch, and `isAdded` whether the branch changed the paths. */
+/** `isCurrent` tells whether a commit holds the final content of the branch, and `isAdded` whether the branch added or changed one of the files. */
 export function judgeEvidence(run, { isCurrent, isAdded }) {
   const verdicts = (verdict) => run.claims.filter((claim) => claim.verdict === verdict);
   if (!run.claims.length) return { outcome: 'unsettled', detail: 'no claim was tested' };
   if (run.mode === 'bugs') {
     const current = verdicts('caught').filter((claim) => isCurrent(claim.commit));
-    const added = new Set(current.filter((claim) => isAdded(claim.evidence?.tests)).map((claim) => claim.case)).size;
+    const added = new Set(current.filter((claim) => isAdded(claim.evidence?.test_files)).map((claim) => claim.case)).size;
     if (current.length && !added) return { outcome: 'no_finding', detail: 'the existing tests already catch the past bugs' };
     return { outcome: added ? 'caught' : 'unsettled', detail: `new tests catch ${added} of ${run.cases.length} past bugs on the final commit` };
   }
@@ -260,9 +261,10 @@ function judgeMeasured(run, head, cwd, summarize) {
 
 /** Reads the verdicts that `xm what-if` recorded in the round's worktree. */
 function judgeRound(worktree, head, base, summarize) {
+  const changedFiles = git(['diff', '--name-only', '-z', '-M100%', '--diff-filter=AM', base, head], worktree).split('\0');
   const branch = {
     isCurrent: (commit) => treeOf(commit, worktree) === treeOf(head, worktree),
-    isAdded: (paths) => git(['diff', '--name-only', base, head, '--', ...paths], worktree).trim() !== '',
+    isAdded: (files) => files.some((file) => changedFiles.includes(file)),
   };
   const dir = join(worktree, '.xm', 'extreme');
   const files = existsSync(dir) ? readdirSync(dir).filter((name) => /^\d{17}-[\w-]+\.json$/.test(name)).sort() : [];
@@ -283,8 +285,8 @@ async function finish(args, summarize) {
   if (round?.round !== number) throw new Error(round ? `round ${round.round} is the open one` : 'no round is open');
   const { worktree, branch, base_commit: base } = round;
   const result = { finished_at: new Date().toISOString(), summary: flags.summary, ...(flags.question.length ? { questions: flags.question } : {}), ...(flags.error ? { error: flags.error } : {}) };
-  const exists = existsSync(worktree);
-  if (!exists && !flags.error) throw new Error(`the worktree ${worktree} is gone, so its records cannot be read; finish with --error`);
+  const exists = Boolean(round.ready) && existsSync(worktree);
+  if (!exists && !flags.error) throw new Error(`the worktree ${worktree} is gone or was never ready, so its records cannot be read; finish with --error`);
 
   if (exists) {
     const dirty = git(['status', '--porcelain'], worktree).trim();
@@ -309,7 +311,8 @@ async function finish(args, summarize) {
     if (!keepWorktree) result.cleanup = { worktree, ...(changed ? {} : { drop_branch: branch }) };
     Object.assign(result, { branch: changed || keepWorktree ? branch : null, worktree: keepWorktree ? worktree : null });
   } else {
-    Object.assign(result, { outcome: 'error', worktree: null });
+    result.cleanup = { worktree, ...(round.ready ? {} : { drop_branch: branch }) };
+    Object.assign(result, { outcome: 'error', branch: round.ready ? branch : null, worktree: null });
   }
 
   const stored = modifyJSON(loopFile(loop), (latest) => {
@@ -333,6 +336,7 @@ function stop(args) {
     requireActive(stored);
     const open = running(stored);
     if (open) throw new Error(`round ${open.round} is open; finish it first, with --error if its agent did not complete`);
+    cleanUpRounds(stored);
     stored.stopped = { at: new Date().toISOString(), reason: flags.reason };
     return stored;
   });
