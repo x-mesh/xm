@@ -1677,7 +1677,7 @@ describe('modifyJSON lock fallback', () => {
     core.writeJSON(p, { value: 0 });
 
     // Fresh lock (mtime = now) — a live writer holds it; must NOT be reclaimed.
-    writeFileSync(p + '.lock', '99999', 'utf8');
+    writeFileSync(p + '.lock', String(process.pid), 'utf8');
 
     expect(() => core.modifyJSON(p, data => { data.value = 42; return data; }))
       .toThrow(/could not acquire lock/);

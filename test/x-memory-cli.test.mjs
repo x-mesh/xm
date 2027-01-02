@@ -2,8 +2,8 @@
  * x-memory CLI integration tests — black-box via spawnSync
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync, readFileSync, cpSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, cpSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -338,5 +338,158 @@ describe('plugin-cache layout (regression)', () => {
     expect(r.stderr || '').not.toContain('ERR_MODULE_NOT_FOUND');
     expect(r.stdout).toContain('Saved: mem-001');
     expect(r.status).toBe(0);
+  });
+});
+
+// ── overlapping commands ─────────────────────────────────────────────
+
+describe('overlapping commands', () => {
+  const dirs = [];
+  function project() {
+    const dir = mkdtempSync(join(tmpdir(), 'xmem-overlap-'));
+    dirs.push(dir);
+    const root = join(dir, '.xm', 'memory');
+    const options = { cwd: dir, env: { ...process.env, X_MEMORY_ROOT: root, NO_COLOR: '1' } };
+    return {
+      dir, root, index: join(root, 'index.json'), lock: join(root, 'index.json.lock'),
+      titles: () => JSON.parse(readFileSync(join(root, 'index.json'), 'utf8')).map((e) => e.title),
+      run: (...args) => spawnSync('node', [CLI_PATH, ...args], { ...options, encoding: 'utf8', timeout: 20000 }),
+      start: (...args) => new Promise((done) => {
+        const child = spawn('node', [CLI_PATH, ...args], options);
+        let stderr = '';
+        child.stderr.on('data', (chunk) => { stderr += chunk; });
+        child.on('close', (status) => done({ status, stderr }));
+      }),
+    };
+  }
+  afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
+
+  test('the first save of a project takes the lock', () => {
+    const p = project();
+    const r = p.run('save', 'first', '--type', 'decision');
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(p.titles()).toEqual(['first']);
+  });
+
+  test('simultaneous first saves all stay in the index with their own body', async () => {
+    const p = project();
+    const titles = Array.from({ length: 8 }, (_, i) => `title-${i}-end`);
+    const results = await Promise.all(titles.map((t) => p.start('save', t, '--type', 'decision')));
+    expect(results).toEqual(titles.map(() => ({ status: 0, stderr: '' })));
+    expect(p.titles().sort()).toEqual(titles);
+    for (const { id, title } of JSON.parse(readFileSync(p.index, 'utf8'))) {
+      expect(readFileSync(join(p.root, 'memories', `${id}.md`), 'utf8')).toContain(title);
+    }
+  }, 20000);
+
+  test('save and forget refuse while another process holds the lock', () => {
+    const p = project();
+    p.run('save', 'kept', '--type', 'decision');
+    writeFileSync(p.lock, String(process.pid));
+    for (const args of [['save', 'late', '--type', 'decision'], ['forget', 'mem-001']]) {
+      const r = p.run(...args);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(p.lock);
+      expect(r.stderr).not.toContain('    at ');
+      expect(r.stdout).toBe('');
+    }
+    expect(p.titles()).toEqual(['kept']);
+    expect(existsSync(join(p.root, 'memories', 'mem-001.md'))).toBe(true);
+    expect(existsSync(join(p.root, 'memories', 'mem-002.md'))).toBe(false);
+    expect(readFileSync(p.lock, 'utf8')).toBe(String(process.pid));
+  }, 20000);
+
+  test('import exits with an error when an entry could not be saved', () => {
+    const p = project();
+    mkdirSync(p.root, { recursive: true });
+    writeFileSync(p.lock, String(process.pid));
+    const file = join(p.dir, 'in.json');
+    writeFileSync(file, JSON.stringify({ index: [{ id: 'mem-001', title: 'x', type: 'decision' }] }));
+    const r = p.run('import', file);
+    expect(r.stdout).toContain('Errors: 1');
+    expect(r.status).toBe(1);
+  }, 20000);
+
+  test('a folder that cannot be created is an error, not contention', () => {
+    const p = project();
+    mkdirSync(join(p.dir, '.xm'));
+    writeFileSync(p.root, 'a file where the folder belongs');
+    const r = p.run('save', 'x', '--type', 'decision');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/EEXIST|ENOTDIR/);
+    expect(r.stderr).not.toContain('contention');
+  });
+
+  test('a lock left by a process that just died does not fail the next save', () => {
+    const p = project();
+    p.run('save', 'before', '--type', 'decision');
+    const dead = spawnSync('node', ['-e', '']).pid;
+    writeFileSync(p.lock, String(dead));
+    const r = p.run('save', 'after', '--type', 'decision');
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(p.titles()).toEqual(['before', 'after']);
+    expect(existsSync(p.lock)).toBe(false);
+  }, 20000);
+
+  test('save and forget leave the index unchanged when the backup cannot be written', () => {
+    const p = project();
+    p.run('save', 'kept', '--type', 'decision');
+    rmSync(`${p.index}.bak`);
+    mkdirSync(`${p.index}.bak`);
+    const before = readFileSync(p.index, 'utf8');
+    for (const args of [['save', 'late', '--type', 'decision'], ['forget', 'mem-001']]) {
+      const r = p.run(...args);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('EISDIR');
+      expect(readFileSync(p.index, 'utf8')).toBe(before);
+    }
+    expect(existsSync(join(p.root, 'memories', 'mem-001.md'))).toBe(true);
+  });
+
+  test('a save that cannot replace the index leaves the backup unchanged', () => {
+    const p = project();
+    p.run('save', 'kept', '--type', 'decision');
+    const before = readFileSync(`${p.index}.bak`, 'utf8');
+    mkdirSync(`${p.index}.tmp`);
+    const r = p.run('save', 'late', '--type', 'decision');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('EISDIR');
+    expect(readFileSync(`${p.index}.bak`, 'utf8')).toBe(before);
+    expect(p.titles()).toEqual(['kept']);
+  });
+
+  test.each([300, 1500])('a lock that this user cannot read is waited for (held %i ms)', async (heldMs) => {
+    const p = project();
+    chmodSync(p.dir, 0o777);
+    const target = join(p.dir, 'shared.json');
+    const lock = `${target}.lock`;
+    writeFileSync(lock, String(process.pid));
+    chmodSync(lock, 0o000);
+    const module = new URL('../x-build/lib/x-build/json-file.mjs', import.meta.url).href;
+    // root can read every file, so the child drops to another user first.
+    const script = `import { withFileLock } from ${JSON.stringify(module)};
+      if (process.getuid() === 0) process.setuid(65534);
+      console.log('ready');
+      withFileLock(${JSON.stringify(target)}, () => console.log('acquired'));`;
+    const child = spawn('node', ['--input-type=module', '-e', script]);
+    let output = '';
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    child.stdout.on('data', (chunk) => {
+      if (!output.includes('ready')) setTimeout(() => rmSync(lock), heldMs);
+      output += chunk;
+    });
+    const status = await new Promise((done) => child.on('close', done));
+    expect(output).toBe('ready\nacquired\n');
+    expect(status).toBe(0);
+  }, 20000);
+
+  test('read commands do not create the index', () => {
+    const p = project();
+    for (const args of [['list'], ['stats'], ['recall', 'x'], ['show', 'mem-001'], ['inject'], ['export']]) {
+      expect(p.run(...args).status).toBe(0);
+    }
+    expect(existsSync(p.index)).toBe(false);
   });
 });

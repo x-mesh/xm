@@ -3,33 +3,17 @@
  */
 
 import {
-  ROOT, INDEX_PATH, MEMORIES_DIR,
+  INDEX_PATH, MEMORIES_DIR,
   MEMORY_TYPES, DEFAULT_TTL, CONFIDENCE_LEVELS,
-  C, ensureDir, readJSON, writeJSON, modifyJSON, readMD, writeMD,
+  C, readJSON, modifyJSON, readMD, writeMD,
   quoteYAML, parseFrontmatter, computeExpiresAt, isExpired,
   join, existsSync, unlinkSync,
 } from './core.mjs';
 
-// ── Ensure storage exists ────────────────────────────────────────────
-
-export function ensureStorage() {
-  ensureDir(ROOT);
-  ensureDir(MEMORIES_DIR);
-  if (!existsSync(INDEX_PATH)) {
-    writeJSON(INDEX_PATH, []);
-  }
-}
-
 // ── Index operations ─────────────────────────────────────────────────
 
 export function readIndex() {
-  ensureStorage();
   return readJSON(INDEX_PATH) || [];
-}
-
-export function writeIndex(data) {
-  ensureStorage();
-  writeJSON(INDEX_PATH, data);
 }
 
 export function nextId(index) {

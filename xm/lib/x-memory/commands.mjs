@@ -363,6 +363,7 @@ export function cmdImport(args) {
 
   console.log(`${C.green}[memory]${C.reset} Import complete`);
   console.log(`  Imported: ${imported} | Skipped (duplicate): ${skipped} | Errors: ${errors}`);
+  if (errors) process.exitCode = 1;
 }
 
 // ── stats ────────────────────────────────────────────────────────────

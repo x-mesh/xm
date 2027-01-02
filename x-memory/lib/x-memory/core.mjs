@@ -7,6 +7,7 @@ import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execSync } from 'node:child_process';
 import { homedir } from 'node:os';
+import { withFileLock } from '../x-build/json-file.mjs';
 
 // Re-export node modules
 export { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, renameSync, unlinkSync };
@@ -90,10 +91,6 @@ export function isExpired(entry) {
 
 // ── File I/O Helpers ─────────────────────────────────────────────────
 
-export function ensureDir(path) {
-  mkdirSync(path, { recursive: true });
-}
-
 export function readJSON(path) {
   if (!existsSync(path)) return null;
   try {
@@ -118,65 +115,20 @@ export function writeJSON(path, data) {
   const content = JSON.stringify(data, null, 2) + '\n';
   const tmp = path + '.tmp';
   writeFileSync(tmp, content, 'utf8');
-  renameSync(tmp, path);
-  // Backup
+  // Between the two: a failed backup leaves the file unchanged, and a failed write leaves the backup unchanged.
   writeFileSync(path + '.bak', content, 'utf8');
+  renameSync(tmp, path);
 }
 
-function clearStaleLock(lockPath) {
-  let pidStr;
-  try {
-    pidStr = readFileSync(lockPath, 'utf8').trim();
-  } catch {
-    return false;
-  }
-  const pid = Number.parseInt(pidStr, 10);
-  if (!Number.isInteger(pid) || pid <= 0) {
-    try { unlinkSync(lockPath); return true; } catch { return false; }
-  }
-  try {
-    process.kill(pid, 0);
-    return false; // process is alive — not stale
-  } catch (err) {
-    if (err && err.code === 'ESRCH') {
-      try { unlinkSync(lockPath); return true; } catch { return false; }
-    }
-    return false;
-  }
-}
-
+/** Throws when another process keeps the lock. An unlocked write would drop that process's entry. */
 export function modifyJSON(path, mutator) {
-  const lockPath = path + '.lock';
-  let staleCleared = false;
-  for (let attempt = 0; attempt < 20; attempt++) {
-    try {
-      writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
-      try {
-        const data = readJSON(path);
-        const result = mutator(data);
-        const out = result !== undefined ? result : data;
-        writeJSON(path, out);
-        return out;
-      } finally {
-        try { unlinkSync(lockPath); } catch { /* best effort */ }
-      }
-    } catch {
-      if (!staleCleared && attempt >= 2 && clearStaleLock(lockPath)) {
-        staleCleared = true;
-        console.error(`  ${C.yellow}⚠ Cleared stale lock on ${basename(path)} (previous holder no longer alive)${C.reset}`);
-        continue;
-      }
-      const deadline = Date.now() + 50;
-      while (Date.now() < deadline) { /* spin */ }
-    }
-  }
-  // Fallback: proceed without lock — degraded mode, surface it loudly
-  console.error(`  ${C.red}⚠ Lock contention on ${basename(path)} — proceeding without lock (data race possible)${C.reset}`);
-  const data = readJSON(path);
-  const result = mutator(data);
-  const out = result !== undefined ? result : data;
-  writeJSON(path, out);
-  return out;
+  return withFileLock(path, () => {
+    const data = readJSON(path);
+    const result = mutator(data);
+    const out = result !== undefined ? result : data;
+    writeJSON(path, out);
+    return out;
+  });
 }
 
 export function readMD(path) {
