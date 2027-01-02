@@ -158,6 +158,71 @@ describe('rounds', () => {
     expect(git(repo, 'branch', '--list', branch)).toBe('');
   });
 
+  test('a worktree that git left locked half-way does not block the round', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    add('app');
+    crash('after', 'worktree add', 'next');
+    const { worktree } = loop('status').json.rounds[0];
+    git(repo, 'worktree', 'lock', '--reason', 'initializing', worktree);
+    expect(loop('next').json).toMatchObject({ action: 'run', round: 1, worktree_exists: true });
+  });
+
+  test('stop removes the worktree that an interrupted finish left', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree, branch } = open();
+    crash('before', 'worktree remove', 'finish', '--round', '1', '--summary', 'done');
+    expect(loop('stop', '--reason', 'enough').json.state).toBe('stopped');
+    expect(git(repo, 'worktree', 'list')).not.toContain(worktree);
+    expect(git(repo, 'branch', '--list', branch)).toBe('');
+  });
+
+  test('a round whose worktree was never ready can only end as an error, and leaves nothing', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    add('app');
+    crash('after', 'worktree add', 'next');
+    expect(finish(1).stderr).toContain('--error');
+    expect(finish(1, '--error', 'no worktree').json).toMatchObject({ outcome: 'error', branch: null, worktree: null });
+    expect(git(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+    expect(git(repo, 'branch', '--list', 'what-if-loop/*')).toBe('');
+  });
+
+  test('bugs: a directory of tests counts only when the branch added or changed a test that ran', () => {
+    mkdirSync(join(repo, 'tests'));
+    const check = "if (require('fs').readFileSync('app.js', 'utf8').includes('LOST')) { console.log('BUG ' + 1); process.exit(1); }\n";
+    commit(repo, { 'app.js': 'process.exit(0);\n', 'tests/old.js': check, 'tests/unused.js': '' }, 'fix the app');
+    const fix = git(repo, 'rev-parse', 'HEAD');
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree } = open('one', 'bugs');
+    git(worktree, 'rm', '-q', 'tests/unused.js');
+    git(worktree, 'commit', '-qm', 'delete a test');
+    cli(worktree, 'open', '--mode', 'bugs', '--target', 'app', '--case', fix);
+    expect(cli(worktree, 'try', '--case', fix, '--tests', 'tests', '--cmd', 'node tests/old.js', '--expect', 'BUG 1').json.claim.verdict).toBe('caught');
+    expect(finish(1).json.outcome).toBe('no_finding');
+  });
+
+  test('bugs: --tests means the same files when the agent ran in a subdirectory', () => {
+    mkdirSync(join(repo, 'sub'));
+    commit(repo, { 'app.js': 'process.exit(0);\n', 'sub/keep': '' }, 'fix the app');
+    const fix = git(repo, 'rev-parse', 'HEAD');
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree } = open('one', 'bugs');
+    commit(worktree, { 'sub/new.js': "if (require('fs').readFileSync('app.js', 'utf8').includes('LOST')) { console.log('BUG ' + 1); process.exit(1); }\n" }, 'add a test');
+    const sub = join(worktree, 'sub');
+    cli(sub, 'open', '--mode', 'bugs', '--target', 'app', '--case', fix);
+    expect(cli(sub, 'try', '--case', fix, '--tests', 'new.js', '--cmd', 'node sub/new.js', '--expect', 'BUG 1').json.claim.verdict).toBe('caught');
+    expect(finish(1).json.outcome).toBe('caught');
+  });
+
+  test('evidence still counts after a commit that leaves the content the same', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree } = open();
+    reproduce(worktree);
+    commit(worktree, { 'app.js': '' }, 'fix');
+    expect(cli(worktree, 'recheck').code).toBe(0);
+    git(worktree, 'commit', '-q', '--allow-empty', '-m', 'empty');
+    expect(finish(1).json.outcome).toBe('fixed');
+  });
+
   test('a measured gain that a later commit replaced is unsettled, and rejected attempts are no gain', () => {
     loop('start', '--topic', 'app', '--rounds', '3');
     const measured = (target) => {
@@ -240,6 +305,19 @@ describe('the queue and the stop rules', () => {
     rmSync(join(worktree, 'draft.js'));
     expect(finish(1).json.stops_next).toContain('time limit');
     expect(loop('status').json.minutes).toBe(90);
+  });
+
+  test('a file or commit from a clock that runs ahead does not use the time limit', () => {
+    loop('start', '--topic', 'app', '--rounds', '5', '--max-minutes', '60');
+    const { worktree } = open();
+    const ahead = new Date(Date.now() + 600 * 60_000);
+    writeFileSync(join(worktree, 'draft.js'), '');
+    utimesSync(join(worktree, 'draft.js'), ahead, ahead);
+    spawnSync('git', ['commit', '--amend', '-q', '--no-edit'], { cwd: worktree, env: { ...process.env, GIT_COMMITTER_DATE: ahead.toISOString() } });
+    expect(loop('next').json.resumed).toBe(true);
+    rmSync(join(worktree, 'draft.js'));
+    expect(finish(1).json.stops_next).toBeNull();
+    expect(loop('status').json.minutes).toBe(0);
   });
 
   test('start needs one limit, an ignored store, and no other active loop', () => {

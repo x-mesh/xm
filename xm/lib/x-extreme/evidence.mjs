@@ -161,7 +161,7 @@ async function tryBug(run, flags, { head, timeout }) {
     const tested = await runShell(flags.cmd, timeout, dir);
     return { ...tested, symptom: !tested.stopped && printed(flags.expect, tested, flags.cmd, dir, testFiles) };
   });
-  const evidence = { cmd: flags.cmd, tests: flags.tests, expect: flags.expect, head };
+  const evidence = { cmd: flags.cmd, tests: flags.tests, test_files: testFiles, expect: flags.expect, head };
   const result = (verdict, reason, sample) => ({ claim: git(['log', '-1', '--format=%s', fix]).trim(), case: fix, verdict, reason, evidence: { ...evidence, sample } });
   const before = await at(`${fix}^`);
   if (before.ok) return result('missed', 'the test passes on the code before the fix');
