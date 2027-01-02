@@ -38,7 +38,8 @@ jobs:
             test/x-inbox-toss.test.mjs \
             test/install.test.mjs \
             test/xm-install-dispatch.test.mjs
-      - name: Verify bundled sources and skill checksums
+      - name: Verify bundled sources, skill checksums, and the copy edit guard
         run: |
           bash scripts/sync-bundle.sh --check
           node xm/scripts/skills-checksum.mjs --check
+          bun test test/block-marketplace-copy.test.mjs
