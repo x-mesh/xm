@@ -1424,7 +1424,8 @@ if (invokedDirectly) {
   const result = argv.includes('--interactive') ? await runInteractive(argv) : run(argv);
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
-  process.exit(result.exitCode);
+  // Not process.exit(): it drops output that a pipe has not taken yet, and --list is longer than the pipe buffer.
+  process.exitCode = result.exitCode;
 }
 
 export { bundleDir };
