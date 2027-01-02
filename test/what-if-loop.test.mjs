@@ -158,6 +158,25 @@ describe('rounds', () => {
     expect(git(repo, 'branch', '--list', branch)).toBe('');
   });
 
+  test('a locked worktree is removed at the end of its round', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree, branch } = open();
+    git(repo, 'worktree', 'lock', worktree);
+    expect(finish(1).json.finished).toBe(true);
+    expect(git(repo, 'worktree', 'list')).not.toContain(branch);
+    expect(git(repo, 'branch', '--list', branch)).toBe('');
+  });
+
+  test('a locked entry that an interrupted `git worktree add` left does not block the round', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree } = open();
+    git(repo, 'worktree', 'lock', worktree);
+    for (const name of ['.git', 'app.js']) rmSync(join(worktree, name), { force: true });
+    editState((state) => { delete state.rounds[0].ready; });
+    expect(loop('next').json).toMatchObject({ round: 1, worktree_exists: true });
+    expect(git(worktree, 'status', '--porcelain')).toBe('');
+  });
+
   test('a measured gain that a later commit replaced is unsettled, and rejected attempts are no gain', () => {
     loop('start', '--topic', 'app', '--rounds', '3');
     const measured = (target) => {
@@ -224,6 +243,18 @@ describe('the queue and the stop rules', () => {
     finish(1);
     commit(linked, { 'linked.js': 'moved' }, 'more work');
     expect(cli(linked, 'loop', 'next').json.base_commit).toBe(base);
+  });
+
+  test('a file dated in the future adds no time to a resumed round', () => {
+    loop('start', '--topic', 'app', '--rounds', '5', '--max-minutes', '60');
+    const { worktree } = open();
+    const future = new Date(Date.now() + 600 * 60_000);
+    writeFileSync(join(worktree, 'draft.js'), '');
+    utimesSync(join(worktree, 'draft.js'), future, future);
+    loop('next');
+    rmSync(join(worktree, 'draft.js'));
+    finish(1);
+    expect(loop('status').json.minutes).toBeLessThan(5);
   });
 
   test('a resumed round keeps the time it worked before, without the pause', () => {

@@ -46,9 +46,10 @@ const queued = (loop) => loop.candidates.filter((candidate) => !loop.rounds.some
 
 /** Removes a worktree also when an interrupted git command left only a part of it. */
 function removeWorktree(main, worktree) {
-  spawnSync('git', ['worktree', 'remove', '--force', worktree], { cwd: main });
   rmSync(worktree, { recursive: true, force: true });
-  git(['worktree', 'prune'], main);
+  // Twice --force: an interrupted `git worktree add` leaves its entry locked, and prune keeps locked entries.
+  const removed = spawnSync('git', ['worktree', 'remove', '--force', '--force', worktree], { cwd: main, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+  if (removed.status !== 0 && !/is not a working tree/.test(removed.stderr)) throw new Error(`could not remove ${worktree}: ${removed.stderr}`);
 }
 
 /**
@@ -76,12 +77,13 @@ function cleanUpRounds(loop) {
 
 /** When the round last left a trace in its worktree, because nothing records when its agent stopped. */
 function lastActivity(round) {
-  if (!existsSync(round.worktree)) return Date.parse(round.started_at);
+  if (!round.ready || !existsSync(round.worktree)) return Date.parse(round.started_at);
   const records = join(round.worktree, '.xm', 'extreme');
   const files = git(['ls-files', '-z', '--modified', '--others', '--exclude-standard'], round.worktree).split('\0').filter(Boolean).map((name) => join(round.worktree, name));
   if (existsSync(records)) files.push(...readdirSync(records).map((name) => join(records, name)));
   const times = files.map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
-  return Math.max(Date.parse(round.started_at), Number(git(['log', '-1', '--format=%ct'], round.worktree)) * 1000, ...times);
+  const latest = Math.max(Date.parse(round.started_at), Number(git(['log', '-1', '--format=%ct'], round.worktree)) * 1000, ...times);
+  return Math.min(latest, Date.now()); // a file can carry a date from a clock that runs ahead
 }
 
 /** How many of the last rounds match. */
