@@ -777,6 +777,35 @@ describe('adaptive runtime routing', () => {
     } finally { rmSync(second, { recursive: true, force: true }); }
   });
 
+  test.each([
+    ['edited', (cwd) => writeFileSync(join(cwd, 'notes.txt'), 'edited after the receipt\n')],
+    ['deleted', (cwd) => rmSync(join(cwd, 'notes.txt'))],
+    ['restored to HEAD', (cwd) => git(cwd, ['checkout', '--', 'notes.txt'])],
+  ])('finish refuses a lease whose undeclared dirty file was %s after the receipt, until its bytes are back', async (_label, change) => {
+    const module = await import('../x-build/lib/x-build/adaptive-routing.mjs');
+    const cwd = fixtureRepo();
+    try {
+      writeFileSync(join(cwd, 'notes.txt'), 'committed\n');
+      git(cwd, ['add', '.']);
+      git(cwd, ['commit', '-qm', 'notes']);
+      writeFileSync(join(cwd, 'notes.txt'), 'user work\n');
+      writeFileSync(join(cwd, 'src', 'value.mjs'), 'export const value = 1; // starting edit\n');
+      const decision = module.decideAdaptiveRoute(eligible);
+      module.recordAdaptiveDecision(decision);
+      module.startAdaptiveRun({
+        decision_id: decision.decision_id, cwd, expected_files: ['src/value.mjs'], allow_dirty: true,
+        gate_commands: ['test=node --check src/value.mjs', 'boundary=test -s src/value.mjs'],
+      });
+      writeFileSync(join(cwd, 'src', 'value.mjs'), 'export const value = 2;\n');
+      expect(module.verifyAdaptiveRun({ decision_id: decision.decision_id }).passed).toBe(true);
+      change(cwd);
+      expect(() => module.finishAdaptiveRun({ decision_id: decision.decision_id })).toThrow('baseline dirty bytes changed after verification receipt; restore them and finish again: notes.txt');
+      expect(module.readAdaptiveRoutingEvents().filter((row) => row.type === 'adaptive_route_outcome')).toEqual([]);
+      writeFileSync(join(cwd, 'notes.txt'), 'user work\n');
+      expect(module.finishAdaptiveRun({ decision_id: decision.decision_id }).outcome.outcome).toBe('accepted');
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
   test('rejects an external symlink swap after verification even when bytes match', async () => {
     const module = await import('../x-build/lib/x-build/adaptive-routing.mjs');
     const cwd = fixtureRepo();

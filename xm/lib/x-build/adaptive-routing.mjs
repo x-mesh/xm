@@ -154,6 +154,12 @@ function hashMap(cwd, files) {
   return Object.fromEntries(files.map((file) => [file, sha256File(resolve(cwd, file))]));
 }
 
+// Expected files are meant to change, so only the other files that were dirty at start are compared.
+function changedBaselineDirty(lease) {
+  return lease.baseline_dirty.filter((file) => !lease.expected_files.includes(file))
+    .filter((file) => lease.baseline_dirty_hashes[file] !== sha256File(resolve(lease.cwd, file)));
+}
+
 function parseGateCommands(values) {
   const commands = {};
   for (const value of values || []) {
@@ -760,9 +766,7 @@ export function verifyAdaptiveRun(input) {
   const changedFiles = gitStatus(lease.cwd);
   const unexpectedFiles = changedFiles.filter((file) => !lease.expected_files.includes(file) && !lease.baseline_dirty.includes(file));
   const finalHashes = hashMap(lease.cwd, lease.expected_files);
-  const baselineDirtyChanged = lease.baseline_dirty
-    .filter((file) => !lease.expected_files.includes(file))
-    .filter((file) => lease.baseline_dirty_hashes[file] !== sha256File(resolve(lease.cwd, file)));
+  const baselineDirtyChanged = changedBaselineDirty(lease);
   const changedExpectedFiles = lease.expected_files.filter((file) => lease.baseline_hashes[file] !== finalHashes[file]);
   const headChanged = gitHead(lease.cwd) !== lease.baseline_head;
   const passed = !headChanged && unexpectedFiles.length === 0 && baselineDirtyChanged.length === 0
@@ -806,6 +810,8 @@ export function finishAdaptiveRun(input) {
   if (JSON.stringify(currentHashes) !== JSON.stringify(receipt.final_hashes)) {
     throw new Error('expected files changed after verification receipt');
   }
+  const dirtyChanged = changedBaselineDirty(lease);
+  if (dirtyChanged.length) throw new Error(`baseline dirty bytes changed after verification receipt; restore them and finish again: ${dirtyChanged.join(', ')}`);
   const currentUnexpected = gitStatus(lease.cwd).filter((file) => !lease.expected_files.includes(file) && !lease.baseline_dirty.includes(file));
   if (currentUnexpected.length) throw new Error(`unexpected files changed after verification: ${currentUnexpected.join(', ')}`);
   const startedAt = Date.parse(lease.started_at);
@@ -896,9 +902,7 @@ export function closeAdaptiveRun(input) {
     throw new Error('expected files changed after verification receipt; verify again');
   }
   if (!receipt.unexpected_hashes) throw new Error('the receipt predates undeclared-file hashes; verify again');
-  // Expected files are meant to change, so only the other pre-dirty files are compared, as verify does.
-  const dirtyChanged = lease.baseline_dirty.filter((file) => !lease.expected_files.includes(file))
-    .filter((file) => lease.baseline_dirty_hashes[file] !== sha256File(resolve(lease.cwd, file)));
+  const dirtyChanged = changedBaselineDirty(lease);
   if (dirtyChanged.length) throw new Error(`baseline dirty bytes changed after verification receipt; verify again: ${dirtyChanged.join(', ')}`);
   const undeclared = gitStatus(lease.cwd).filter((file) => !lease.expected_files.includes(file) && !lease.baseline_dirty.includes(file));
   if (JSON.stringify(undeclared) !== JSON.stringify(receipt.unexpected_files)
