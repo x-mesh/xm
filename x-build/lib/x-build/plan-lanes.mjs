@@ -17,6 +17,7 @@ const START_WAITS_MS = 5_000;
 const MERGE_WAITS_MS = 30_000;
 // A killed start leaves its file, and its pid can go to another process. No start runs this long.
 const START_FILE_STALE_MS = 10 * 60_000;
+const MAX_GIT_BUFFER = 32 * 1024 * 1024;
 
 // A merged lane task is a root task from then on: start and verify run in the root. So is a
 // task that was started in the root before the plan turned lanes on: execution is not part of
@@ -36,7 +37,7 @@ function progressCommand(session, sub, task) {
 }
 
 function git(cwd, args, { timeout = 30000 } = {}) {
-  return spawnSync('git', args, { cwd, encoding: 'utf8', timeout });
+  return spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: MAX_GIT_BUFFER, timeout });
 }
 
 // The project's commit and merge hooks can run a whole test suite. git-kit runs the same hooks
@@ -245,7 +246,7 @@ function laneTree(path) {
   const copy = own + '.xm-tree-' + process.pid;
   copyFileSync(own, copy);
   try {
-    const run = (args) => spawnSync('git', args, { cwd: path, encoding: 'utf8', timeout: 30000, env: { ...process.env, GIT_INDEX_FILE: copy } });
+    const run = (args) => spawnSync('git', args, { cwd: path, encoding: 'utf8', maxBuffer: MAX_GIT_BUFFER, timeout: 30000, env: { ...process.env, GIT_INDEX_FILE: copy } });
     const added = run(['add', '-A']);
     const written = added.status === 0 ? run(['write-tree']) : added;
     if (written.error || written.status !== 0) throw new Error(String(written.stderr || written.error?.message || '').trim());

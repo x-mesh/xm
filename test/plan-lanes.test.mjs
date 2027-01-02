@@ -469,6 +469,63 @@ describe('xm build progress lanes', () => {
       expect(gkCalls(ctx)).toEqual([]);
     } finally { cleanup(ctx); }
   }, TIMEOUT);
+
+  // The CLI runs in node, because Bun does not enforce maxBuffer.
+  const MIB = 1024 * 1024;
+  function addManyFiles(ctx) {
+    const script = `
+      import { mkdirSync, writeFileSync } from 'node:fs';
+      for (const dir of ['data', 'd'.repeat(200), 'e'.repeat(200), 'f'.repeat(200)]) { mkdirSync(dir); process.chdir(dir); }
+      for (let i = 0; i < 1300; i++) writeFileSync('s'.repeat(200) + i, '');`;
+    const made = spawnSync('node', ['--input-type=module', '-e', script], { cwd: ctx.cwd, encoding: 'utf8' });
+    expect(made.status, made.stderr).toBe(0);
+    expect(git(ctx.cwd, 'ls-files', '-z', '--others', '--', 'data').length).toBeGreaterThan(MIB);
+  }
+
+  test('a lane starts and merges beside more than 1 MiB of untracked file names', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      addManyFiles(ctx);
+      laneVerified(ctx, 'A');
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr).toBe(0);
+      expect(json(merged).status).toBe('verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a root commit with more than 1 MiB of file names updates the lane without a conflict', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      const path = startLane(ctx, 'A');
+      addManyFiles(ctx);
+      git(ctx.cwd, 'add', 'data');
+      git(ctx.cwd, 'commit', '-qm', 'data');
+      writeFileSync(join(path, 'src', 'a.txt'), 'a\n');
+      const verified = progress(ctx, 'verify', 'A');
+      expect(verified.code, verified.stderr).toBe(0);
+      expect(json(verified).status).toBe('lane_verified');
+      expect(hasMergeHead(path)).toBe(false);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a passing commit hook that prints more than 1 MiB does not abort the merge', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      const path = laneVerified(ctx, 'A');
+      git(path, 'add', 'src/a.txt');
+      git(path, 'commit', '-qm', 'a');
+      const hook = join(ctx.cwd, '.git', 'hooks', 'pre-commit');
+      mkdirSync(join(ctx.cwd, '.git', 'hooks'), { recursive: true });
+      writeFileSync(hook, '#!/bin/sh\nyes checked | head -c ' + (MIB + 200_000) + '\n');
+      chmodSync(hook, 0o755);
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr.slice(0, 300)).toBe(0);
+      expect(json(merged).status).toBe('verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
 });
 
 describe('xm build progress lanes: review fixes', () => {
