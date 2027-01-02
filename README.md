@@ -1547,7 +1547,7 @@ xm inbox sent --all              # every toss sent from this machine, delivered 
 xm inbox remote-status <toss-id> --pins-file <path>   # sender view from any machine
 ```
 
-`remote-status` reads the target's pins that carry the toss id tag, so it needs no outbox. Tosses delivered before this tag existed report `unknown`. `/xm:toss` checks mem-mesh for an existing copy, resends the rest, and records the ids from the outbox owner directory.
+`remote-status` reads the target's pins that carry the toss id tag, so it needs no outbox. If you run it in the project that sent the toss, it also records the delivery pin and the receiver's state in the outbox. `xm inbox pending` then stops its reports about that toss. A recorded state proves delivery only, and the receipt still closes the toss. Tosses delivered before this tag existed report `unknown`. `/xm:toss` checks mem-mesh for an existing copy, resends the rest, and records the ids from the outbox owner directory.
 
 `take` only marks an item as picked up — `resolve` is what closes it, and it refuses to without `--summary` and `--verification`. The receipt is the only thing the sender ever sees, so one asserting "resolved" with nothing behind it closes the report against a fix that may not exist; `--verification` must name the check actually run, not restate the summary. Resolving sends a receipt back to the sender and returns a `pin_complete` call that closes the delivery pin — skip it and every later session start announces a report that is already closed. When receipt delivery fails, `xm inbox receipt retry <id>` re-sends it rather than silently reporting success.
 

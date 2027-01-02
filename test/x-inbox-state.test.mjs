@@ -230,10 +230,6 @@ describe('xm inbox sent and pending --session-hook', () => {
       mkdirSync(outbox, { recursive: true });
       writeFileSync(itemPath, JSON.stringify(body({ status: 'delivered', mem_mesh: { memory_id: 'mem-1' } })));
 
-      writeFileSync(pinsPath, JSON.stringify([{ pins: [resolved] }]));
-      expect(cli('remote-status', TOSS_ID, '--pins-file', pinsPath).status).toBe(0);
-      expect(read().mem_mesh).toEqual({ memory_id: 'mem-1' });
-
       writeFileSync(pinsPath, JSON.stringify([{ pins: [delivery, resolved] }]));
       const seen = JSON.parse(cli('remote-status', TOSS_ID, '--pins-file', pinsPath, '--json').stdout);
       expect(seen).toMatchObject({ state: 'resolved', recorded_pin_id: 'pin-d' });
@@ -269,6 +265,39 @@ describe('xm inbox sent and pending --session-hook', () => {
       }
     });
   });
+
+  for (const state of ['taken', 'resolved', 'dropped']) {
+    test(`a ${state} state pin alone proves delivery, without closing the toss`, () => {
+      withSender(({ home, sender }) => {
+        const outbox = join(sender, '.xm', 'outbox');
+        const itemPath = join(outbox, `${TOSS_ID}.json`);
+        const pinsPath = join(home, 'pins.json');
+        const pin = (id, tossId) => ({
+          id, status: 'completed', tags: ['inbox-state', tossId], content: `inbox-state ${state} · ${tossId} · mac-b · 2026-12-10T01:00:00.000Z`,
+        });
+        const otherId = 'toss-20261210-ffffffff';
+        const cli = (...args) => runCli(args, { home, cwd: sender });
+        mkdirSync(outbox, { recursive: true });
+        writeFileSync(itemPath, JSON.stringify(body({ status: 'delivered', mem_mesh: { memory_id: 'mem-1' } })));
+        writeFileSync(join(outbox, `${otherId}.json`), JSON.stringify(body({ id: otherId })));
+        expect(cli('pending', '--session-hook').stdout).toContain(TOSS_ID);
+
+        writeFileSync(pinsPath, JSON.stringify([{ pins: [pin('pin-s', TOSS_ID), pin('pin-o', otherId)] }]));
+        const seen = JSON.parse(cli('remote-status', TOSS_ID, '--pins-file', pinsPath, '--json').stdout);
+        expect(seen).toMatchObject({ state, recorded_state: state });
+
+        const item = JSON.parse(readFileSync(itemPath, 'utf8'));
+        expect(item).toMatchObject({ status: 'delivered', mem_mesh: { memory_id: 'mem-1' }, remote_state: { state } });
+        expect(item.receipt).toBeUndefined();
+        expect(JSON.parse(cli('pending', '--json').stdout).items.map((i) => i.id)).toEqual([otherId]);
+        expect(JSON.parse(cli('sent', '--json').stdout).items.find((i) => i.id === TOSS_ID)).toMatchObject({ delivered: true, receipt: null });
+
+        const before = readFileSync(itemPath, 'utf8');
+        expect(JSON.parse(cli('remote-status', TOSS_ID, '--pins-file', pinsPath, '--json').stdout).recorded_state).toBeUndefined();
+        expect(readFileSync(itemPath, 'utf8')).toBe(before);
+      });
+    });
+  }
 
   test('sent lists delivered and undelivered items', () => {
     withSender(({ home, sender }) => {

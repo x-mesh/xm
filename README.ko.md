@@ -1543,7 +1543,7 @@ xm inbox sent --all              # 이 머신에서 보낸 toss 전체, 전달 �
 xm inbox remote-status <toss-id> --pins-file <path>   # 어느 머신에서든 보는 발신 측 상태
 ```
 
-`remote-status`는 대상 공간에서 toss id 태그가 붙은 pin을 읽으므로 outbox가 필요 없습니다. 이 태그가 생기기 전에 전달된 toss는 `unknown`으로 나옵니다. `/xm:toss`는 mem-mesh에 같은 항목이 이미 있는지 먼저 확인하고, 없는 것만 다시 보낸 뒤 outbox가 있는 프로젝트 디렉터리에서 id를 기록합니다.
+`remote-status`는 대상 공간에서 toss id 태그가 붙은 pin을 읽으므로 outbox가 필요 없습니다. toss를 보낸 프로젝트에서 실행하면 전달 pin과 받는 쪽 상태를 outbox에 기록하고, 이후 `xm inbox pending`은 그 toss를 미전달로 알리지 않습니다. 기록된 상태는 전달됐다는 증거일 뿐이며, toss를 닫는 것은 receipt입니다. 이 태그가 생기기 전에 전달된 toss는 `unknown`으로 나옵니다. `/xm:toss`는 mem-mesh에 같은 항목이 이미 있는지 먼저 확인하고, 없는 것만 다시 보낸 뒤 outbox가 있는 프로젝트 디렉터리에서 id를 기록합니다.
 
 `take`는 항목을 집어들었다는 표시일 뿐이고, 닫는 것은 `resolve`입니다 — `--summary`와 `--verification` 없이는 전이를 거부합니다. receipt는 보낸 쪽이 보는 유일한 것이라, 근거 없이 "resolved"라고 주장하는 receipt는 존재하지 않을 수도 있는 수정에 대고 리포트를 닫아버립니다. `--verification`에는 요약을 되풀이하지 말고 실제로 돌린 검사를 적습니다. resolve는 보낸 쪽에 receipt를 보내는 동시에 배달 pin을 닫는 `pin_complete` 호출을 반환합니다 — 이를 건너뛰면 이후 모든 세션 시작에서 이미 닫힌 리포트가 계속 알림으로 뜹니다. receipt 전달이 실패하면 성공한 척하지 않고 `xm inbox receipt retry <id>`로 재전송합니다.
 
