@@ -10,7 +10,7 @@
     {
       "name": "build",
       "description": "Repository-grounded planning with lean native execution; legacy phase, worktree, and gate workflows remain explicit opt-ins",
-      "version": "3.32.1",
+      "version": "3.32.2",
       "author": {
         "name": "x-mesh"
       },
@@ -135,7 +135,7 @@
     {
       "name": "memory",
       "description": "Cross-session decision and pattern memory — persist learnings, auto-inject relevant context on session start",
-      "version": "2.1.5",
+      "version": "2.1.6",
       "author": {
         "name": "x-mesh"
       },
@@ -224,7 +224,7 @@
     {
       "name": "dashboard",
       "description": "Web dashboard for .xm project state — visualize builds, probes, solvers, reviews, evals, humble lessons, traces, memory",
-      "version": "2.18.5",
+      "version": "2.18.6",
       "author": {
         "name": "x-mesh"
       },
@@ -259,7 +259,7 @@
     {
       "name": "panel",
       "description": "Cross-model adversarial review panel — run claude/codex/agy/cursor on the same target, refute, and synthesize a consensus verdict",
-      "version": "0.24.4",
+      "version": "0.24.5",
       "author": {
         "name": "x-mesh"
       },
@@ -295,7 +295,7 @@
     {
       "name": "xm",
       "description": "All-in-one bundle: build + op + agent + solver + eval + humble + cross-plugin quality pipeline",
-      "version": "2.60.0",
+      "version": "2.61.0",
       "author": {
         "name": "x-mesh"
       },
