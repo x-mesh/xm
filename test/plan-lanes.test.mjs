@@ -992,6 +992,54 @@ describe('xm build progress lanes: commands that overlap', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  // The preload shortens any time limit on a git command that runs hooks, so that a hook of one
+  // second stands for one that outlasts the limit.
+  function slowHook(ctx, name) {
+    const preload = join(ctx.aux, 'short-limit.cjs');
+    writeFileSync(preload, `
+const childProcess = require('node:child_process');
+const { spawnSync } = childProcess;
+childProcess.spawnSync = (command, args, options) => {
+  const runsHooks = command === 'git' && (args[0] === 'commit' || (args[0] === 'merge' && args[1] !== '--abort'));
+  return spawnSync(command, args, runsHooks && options?.timeout ? { ...options, timeout: 300 } : options);
+};
+require('node:module').syncBuiltinESMExports();
+`);
+    const hook = join(ctx.cwd, '.git', 'hooks', name);
+    writeFileSync(hook, '#!/bin/sh\nsleep 1\npwd -P >> "' + join(ctx.aux, 'hook-ended') + '"\n');
+    chmodSync(hook, 0o755);
+    return { NODE_OPTIONS: '--require ' + preload };
+  }
+
+  const lastHook = (ctx) => readFileSync(join(ctx.aux, 'hook-ended'), 'utf8').trim().split('\n').at(-1);
+
+  test('a merge waits for a slow commit hook in the root', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const merged = progress(ctx, 'merge', 'A', slowHook(ctx, 'pre-commit'));
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(lastHook(ctx)).toBe(ctx.cwd);
+      expect(statuses(ctx).A).toBe('verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a verify waits for a slow merge hook while it brings the lane up to the root', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      const path = startLane(ctx, 'B');
+      writeFileSync(join(path, 'src', 'b.txt'), 'B\n');
+      laneVerified(ctx, 'A');
+      expect(progress(ctx, 'merge', 'A').code).toBe(0);
+      const verified = progress(ctx, 'verify', 'B', slowHook(ctx, 'pre-merge-commit'));
+      expect(verified.code, verified.stderr + verified.stdout).toBe(0);
+      expect(lastHook(ctx)).toBe(path);
+      expect(existsSync(join(path, 'src', 'a.txt'))).toBe(true);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
   test('processes that write the same Markdown file at once do not take each other\'s temporary file', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'xb-writemd-'));
     try {
