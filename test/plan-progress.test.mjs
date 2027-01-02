@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const CLI = join(import.meta.dirname, '..', 'x-build', 'lib', 'x-build-cli.mjs');
 const RUN = 'run-1';
@@ -626,4 +627,68 @@ describe('plan execution context', () => {
       expect(statuses(cwd).A).toBe('verified');
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
+});
+
+describe('a verify command that is stopped', () => {
+  const LATE_MS = 2500;
+  const WORK = "sh -c 'echo $$ > .xm/pid; sleep 2.5; echo late >> README.md'; true";
+  const own = (command, seconds) => envelope({ execution: { command_timeout_seconds: seconds }, tasks: [{ ...envelope().tasks[0], verify_commands: [command] }], steps: [['A']] });
+  const readme = (cwd) => readFileSync(join(cwd, 'README.md'), 'utf8');
+  function removeFixture(cwd) {
+    const file = join(cwd, '.xm', 'pid');
+    if (existsSync(file)) { try { process.kill(Number(readFileSync(file, 'utf8')), 'SIGKILL'); } catch { /* already stopped */ } }
+    rmSync(cwd, { recursive: true, force: true });
+  }
+
+  for (const [name, command] of [['a child process of the command', WORK], ['a command that ignores SIGTERM', 'trap "" TERM; ' + WORK]]) {
+    test('the time limit also stops ' + name, async () => {
+      const cwd = setup(own(command, 1));
+      try {
+        const result = verifyA(cwd);
+        expect(result.code).toBe(2);
+        expect(existsSync(join(cwd, '.xm', 'pid'))).toBe(true);
+        await sleep(LATE_MS);
+        expect(readme(cwd)).toBe('# fixture\n');
+        expect(JSON.parse(result.stdout)).toMatchObject({ status: 'failed', failed_command: command, exit_code: 'ETIMEDOUT' });
+      } finally { removeFixture(cwd); }
+    }, 15_000);
+  }
+
+  test('the time limit lets a command clean up after SIGTERM', () => {
+    const script = "process.on('SIGTERM', () => { require('fs').writeFileSync('cleaned', ''); process.exit(7); }); setTimeout(() => {}, 10000)";
+    const cwd = setup(own('exec node -e "' + script + '"', 1));
+    try {
+      expect(verifyA(cwd).code).toBe(2);
+      expect(existsSync(join(cwd, 'cleaned'))).toBe(true);
+    } finally { removeFixture(cwd); }
+  }, 15_000);
+
+  test('a child gets the time to clean up when the shell of the command ends first', () => {
+    const script = "process.on('SIGTERM', () => setTimeout(() => { require('fs').writeFileSync('cleaned', ''); process.exit(7); }, 300)); setTimeout(() => {}, 10000)";
+    const cwd = setup(own('node -e "' + script + '"; true', 1));
+    try {
+      expect(verifyA(cwd).code).toBe(2);
+      expect(existsSync(join(cwd, 'cleaned'))).toBe(true);
+    } finally { removeFixture(cwd); }
+  }, 15_000);
+
+  // A terminal sends these keys as signals to each process of the foreground group, so the negative pid stands for it.
+  for (const [name, signal, target] of [['Ctrl-C', 'SIGINT', (pid) => -pid], ['Ctrl-\\', 'SIGQUIT', (pid) => -pid], ['SIGTERM to xm alone', 'SIGTERM', (pid) => pid], ['SIGHUP to xm alone', 'SIGHUP', (pid) => pid]]) {
+    test(name + ' stops the command and ends xm with the signal', async () => {
+      const cwd = setup(own(WORK, 60));
+      try {
+        expect(progress(cwd, 'start', 'A').code).toBe(0);
+        writeFileSync(join(cwd, 'src', 'a.txt'), 'a\n');
+        const child = spawn('node', [CLI, 'progress', 'verify', '--plan', RUN, '--task', 'A'], { cwd, detached: true, stdio: 'ignore', env: { ...process.env, XM_ROOT: join(cwd, '.xm'), X_BUILD_ROOT: undefined, XKIT_SERVER: undefined } });
+        const ended = new Promise((resolve) => child.on('exit', (code, by) => resolve(by ?? code)));
+        for (let i = 0; i < 500 && !existsSync(join(cwd, '.xm', 'pid')); i++) await sleep(10);
+        expect(existsSync(join(cwd, '.xm', 'pid'))).toBe(true);
+        process.kill(target(child.pid), signal);
+        expect(await ended).toBe(signal);
+        await sleep(LATE_MS + 300);
+        expect(readme(cwd)).toBe('# fixture\n');
+        expect(record(cwd, 'A').state).toBe('in_progress');
+      } finally { removeFixture(cwd); }
+    }, 15_000);
+  }
 });

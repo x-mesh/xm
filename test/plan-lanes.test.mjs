@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -11,7 +11,8 @@ const TIMEOUT = 60_000;
 
 // A stand-in for git-kit that implements the four subcommands lane mode uses with raw git and
 // prints the agent envelope. FAKE_GK_PRECHECK makes merge report a conflict without starting,
-// as the real git-kit precheck does. FAKE_GK_HOLD names a subcommand that, when its work is done,
+// as the real git-kit precheck does. commit refuses a path that git status does not list as its
+// own change, as the real one does with the old name of a rename. FAKE_GK_HOLD names a subcommand that, when its work is done,
 // creates HOLD_DIR/held and waits for HOLD_DIR/go before it answers.
 const FAKE_GK = `
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
@@ -47,7 +48,11 @@ if (args[0] === 'worktree' && args[1] === 'acquire') {
 if (args[0] === 'commit') {
   const message = args[args.indexOf('-m') + 1];
   const files = args.slice(args.indexOf('--') + 1);
-  const added = git('add', '--', ...files);
+  const changes = git('status', '--porcelain=v1', '-z', '--untracked-files=all').stdout.split('\\0').map((entry) => entry.slice(3));
+  const missing = files.find((file) => !changes.includes(file));
+  if (missing) error('commit', 'commit plan: file "' + missing + '" has no working-tree change');
+  const present = files.filter((file) => existsSync(file));
+  const added = present.length ? git('add', '--', ...present) : { status: 0 };
   if (added.status !== 0) error('commit', added.stderr);
   const made = git('commit', '-q', '-m', message, '--', ...files);
   if (made.status !== 0) error('commit', made.stderr + made.stdout);
@@ -306,6 +311,59 @@ describe('xm build progress lanes', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  test('a lane that commits a rename of a file outside its list is refused by its old name', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      const path = startLane(ctx, 'A');
+      git(path, 'mv', 'README.md', 'src/a.txt');
+      git(path, 'commit', '-qm', 'move');
+      const moved = progress(ctx, 'verify', 'A');
+      expect(moved.code).toBe(1);
+      expect(moved.stderr).toContain('outside its expected_files: README.md;');
+      git(path, 'checkout', 'HEAD~1', '--', 'README.md');
+      git(path, 'commit', '-qm', 'restore');
+      expect(json(progress(ctx, 'verify', 'A')).status).toBe('lane_verified');
+      expect(json(progress(ctx, 'merge', 'A')).status).toBe('verified');
+      expect(existsSync(join(ctx.cwd, 'README.md'))).toBe(true);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  for (const [name, move] of [
+    ['staged', (path) => git(path, 'mv', 'README.md', 'src/a.txt')],
+    ['marked with git add -N', (path) => { renameSync(join(path, 'README.md'), join(path, 'src', 'a.txt')); git(path, 'add', '-N', 'src/a.txt'); }],
+  ]) {
+    test('a rename ' + name + ' merges when both names are in the list', () => {
+      const plan = envelope();
+      plan.tasks.find((task) => task.id === 'A').expected_files.push('README.md');
+      const ctx = setup(plan);
+      try {
+        finishP(ctx);
+        move(startLane(ctx, 'A'));
+        const verified = progress(ctx, 'verify', 'A');
+        expect(verified.code, verified.stderr).toBe(0);
+        const merged = progress(ctx, 'merge', 'A');
+        expect(merged.code, merged.stderr).toBe(0);
+        expect(existsSync(join(ctx.cwd, 'README.md'))).toBe(false);
+        expect(readFileSync(join(ctx.cwd, 'src', 'a.txt'), 'utf8')).toBe('# fixture\n');
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
+  test('a staged rename merges when git -c status.renames=true started the command', () => {
+    const plan = envelope();
+    plan.tasks.find((task) => task.id === 'A').expected_files.push('README.md');
+    const ctx = setup(plan);
+    try {
+      finishP(ctx);
+      git(startLane(ctx, 'A'), 'mv', 'README.md', 'src/a.txt');
+      const inherited = { GIT_CONFIG_PARAMETERS: "'status.renames'='true'" };
+      expect(progress(ctx, 'verify', 'A', inherited).code).toBe(0);
+      const merged = progress(ctx, 'merge', 'A', inherited);
+      expect(merged.code, merged.stderr).toBe(0);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
   test('a conflicting lane gives merge_conflict, restores the root, and recovers; the other lane still merges', () => {
     const ctx = setup();
     try {
@@ -369,6 +427,19 @@ describe('xm build progress lanes', () => {
       expect(existsSync(join(ctx.cwd, 'src', 'a.txt'))).toBe(false);
       expect(existsSync(path)).toBe(true);
       expect(statuses(ctx).A).toBe('lane_verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('the merge lock is held while the commands run again in the root', () => {
+    const lock = '.xm/plan/' + RUN + '/merge.lock';
+    const ctx = setup(envelope({ aVerify: ['test ! -d .xm || { sleep 0.3; test -f ' + lock + '; }'] }));
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      writeFileSync(join(ctx.cwd, 'note.txt'), 'n\n');
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(existsSync(join(ctx.cwd, lock))).toBe(false);
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
@@ -565,6 +636,87 @@ describe('xm build progress lanes: review fixes', () => {
       expect(existsSync(path)).toBe(false);
       expect(progressFile(ctx).tasks.A.lane.merged_at).toBeTruthy();
       expect(gkCalls(ctx).some((call) => call[0] === 'merge')).toBe(false);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  function ignoredLane(aVerify) {
+    const plan = envelope({ aVerify });
+    plan.tasks[1].expected_files = ['src/a.txt', 'src/gen.json'];
+    const ctx = setup(plan);
+    writeFileSync(join(ctx.cwd, '.gitignore'), '.xm/\nsrc/gen.json\n');
+    git(ctx.cwd, 'add', '.gitignore');
+    git(ctx.cwd, 'commit', '-qm', 'ignore');
+    finishP(ctx);
+    const path = startLane(ctx, 'A');
+    writeFileSync(join(path, 'src', 'a.txt'), 'a\n');
+    return { ctx, path, generated: join(path, 'src', 'gen.json') };
+  }
+
+  test('verify refuses a lane whose expected file is ignored by git, and the named command gets it merged', () => {
+    const { ctx, path, generated } = ignoredLane(['test -f src/gen.json']);
+    try {
+      writeFileSync(generated, '{}\n');
+      const refused = progress(ctx, 'verify', 'A');
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('src/gen.json');
+      expect(progressFile(ctx).tasks.A.state).toBe('in_progress');
+      expect(refused.stderr).toContain("git -C '" + path + "' --literal-pathspecs add -f -- 'src/gen.json'");
+      git(path, 'add', '-f', '--', 'src/gen.json');
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(readFileSync(join(ctx.cwd, 'src', 'gen.json'), 'utf8')).toBe('{}\n');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('the named command adds only the listed file and runs nothing from its name', () => {
+    const plan = envelope();
+    const names = ["src/it's $(touch${IFS}PWNED) [ab].json", 'src/a.txt'];
+    plan.tasks[1].expected_files = names;
+    const ctx = setup(plan);
+    try {
+      writeFileSync(join(ctx.cwd, '.gitignore'), '.xm/\n*.json\n');
+      git(ctx.cwd, 'add', '.gitignore');
+      git(ctx.cwd, 'commit', '-qm', 'ignore');
+      finishP(ctx);
+      const path = startLane(ctx, 'A');
+      for (const name of [...names, names[0].replace('[ab]', 'a')]) writeFileSync(join(path, name), 'a\n');
+      const refused = progress(ctx, 'verify', 'A');
+      expect(refused.code).toBe(1);
+      const command = refused.stderr.match(/run `(git -C .*?)`;/s)[1];
+      const ran = spawnSync('/bin/sh', ['-c', command], { cwd: ctx.aux, encoding: 'utf8' });
+      expect(ran.status, ran.stderr).toBe(0);
+      expect(existsSync(join(ctx.aux, 'PWNED'))).toBe(false);
+      expect(git(path, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean)).toEqual([names[0]]);
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('merge keeps a lane whose verify command generated an ignored expected file', () => {
+    const { ctx, generated } = ignoredLane(['echo {} > src/gen.json']);
+    try {
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+      const head = git(ctx.cwd, 'rev-parse', 'HEAD');
+      const refused = progress(ctx, 'merge', 'A');
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('src/gen.json');
+      expect(existsSync(generated)).toBe(true);
+      expect(git(ctx.cwd, 'rev-parse', 'HEAD')).toBe(head);
+      expect(progressFile(ctx).tasks.A.state).toBe('lane_verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a merge that was committed but not recorded keeps a lane with an ignored expected file', () => {
+    const { ctx, path, generated } = ignoredLane(['echo {} > src/gen.json']);
+    try {
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+      git(path, 'add', 'src/a.txt');
+      git(path, 'commit', '-qm', 'chore(lane): Lane A (A)');
+      git(ctx.cwd, 'merge', '--no-ff', '--no-edit', 'xm-lane/' + RUN + '/A');
+      const refused = progress(ctx, 'merge', 'A');
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('src/gen.json');
+      expect(existsSync(generated)).toBe(true);
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
@@ -1032,6 +1184,122 @@ describe('xm build progress lanes: commands that overlap', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  // Killed while git-kit holds the merge, so the lock is the one that the command itself wrote.
+  async function killMerge(ctx, id) {
+    const child = spawn('node', [CLI, 'progress', 'merge', '--plan', RUN, '--task', id, '--json'], {
+      cwd: ctx.cwd, stdio: 'ignore', env: { ...process.env, XM_ROOT: join(ctx.cwd, '.xm'), X_BUILD_ROOT: undefined, XKIT_SERVER: undefined, ...ctx.env, HOLD_DIR: ctx.aux, FAKE_GK_HOLD: 'merge' },
+    });
+    const closed = new Promise((done) => child.on('close', done));
+    await held(ctx);
+    child.kill('SIGKILL');
+    await closed;
+    release(ctx);
+    git(ctx.cwd, 'merge', '--abort');
+    return child.pid;
+  }
+
+  test('a merge lock left by a killed merge stops neither a start nor a merge when its pid belongs to another process', async () => {
+    const ctx = setup();
+    let other;
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const killed = await killMerge(ctx, 'A');
+      // macOS tells the start of a process in whole seconds, and no pid is reused that soon.
+      await sleep(1100);
+      other = spawn('sleep', ['60'], { stdio: 'ignore' });
+      const lock = join(ctx.cwd, '.xm', 'plan', RUN, 'merge.lock');
+      const left = readFileSync(lock, 'utf8');
+      expect(Number.parseInt(left, 10)).toBe(killed);
+      writeFileSync(lock, left.replace(/^\d+/, String(other.pid)));
+      const started = progress(ctx, 'start', 'B');
+      expect(started.code, started.stderr).toBe(0);
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(existsSync(lock)).toBe(false);
+    } finally { other?.kill('SIGKILL'); cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a merge that is still running keeps its lock, however old the lock is and whatever the locale and time zone are', async () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      laneVerified(ctx, 'B');
+      const running = progressAsync(ctx, 'merge', 'A', { FAKE_GK_HOLD: 'merge', TZ: 'UTC', LC_ALL: 'C' });
+      await held(ctx);
+      const lock = join(ctx.cwd, '.xm', 'plan', RUN, 'merge.lock');
+      const content = readFileSync(lock, 'utf8');
+      utimesSync(lock, new Date(0), new Date(0));
+      const second = progress(ctx, 'merge', 'B', { TZ: 'Asia/Seoul', LC_ALL: 'ko_KR.UTF-8' });
+      expect(second.code).toBe(1);
+      expect(second.stderr).toContain('pid ' + Number.parseInt(content, 10));
+      expect(readFileSync(lock, 'utf8')).toBe(content);
+      release(ctx);
+      expect((await running).code).toBe(0);
+    } finally { release(ctx); cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a merge that stops while it writes its lock does not run beside the merge that came after it', async () => {
+    const ctx = setup();
+    const reached = join(ctx.aux, 'reached');
+    const go = join(ctx.aux, 'go-first');
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      laneVerified(ctx, 'B');
+      const pause = join(ctx.aux, 'pause.cjs');
+      writeFileSync(pause, `
+        const fs = require('node:fs');
+        const write = fs.writeFileSync;
+        fs.writeFileSync = (file, data, options) => {
+          if (!String(file).includes('merge.lock') || String(file).includes('takeover')) return write(file, data, options);
+          const fd = fs.openSync(file, options?.flag || 'w');
+          write(${JSON.stringify(reached)}, '');
+          while (!fs.existsSync(${JSON.stringify(go)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+          fs.writeSync(fd, String(data));
+          fs.closeSync(fd);
+        };
+        require('node:module').syncBuiltinESMExports();
+      `);
+      const first = progressAsync(ctx, 'merge', 'A', { NODE_OPTIONS: '--require ' + JSON.stringify(pause) });
+      for (let i = 0; i < 1000 && !existsSync(reached); i++) await sleep(20);
+      expect(existsSync(reached)).toBe(true);
+      const second = progressAsync(ctx, 'merge', 'B', { FAKE_GK_HOLD: 'commit' });
+      await held(ctx);
+      writeFileSync(go, '');
+      const refused = await first;
+      release(ctx);
+      expect((await second).code).toBe(0);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('another `xm build progress merge` holds');
+      expect(statuses(ctx)).toMatchObject({ A: 'lane_verified', B: 'verified' });
+    } finally { writeFileSync(go, ''); release(ctx); cleanup(ctx); }
+  }, TIMEOUT);
+
+  for (const [name, body] of [
+    ['on a file system without hard links', `fs.linkSync = () => { throw Object.assign(new Error('link'), { code: 'ENOTSUP' }); };`],
+    ['after a merge with the same pid was killed while it published its lock', `
+      const lock = process.env.TEST_LOCK;
+      const own = lock + '.' + process.pid;
+      fs.writeFileSync(own, '2147483646');
+      fs.linkSync(own, lock);`],
+  ]) {
+    test('a merge runs ' + name, () => {
+      const ctx = setup();
+      try {
+        finishP(ctx);
+        laneVerified(ctx, 'A');
+        const lock = join(ctx.cwd, '.xm', 'plan', RUN, 'merge.lock');
+        const preload = join(ctx.aux, 'preload.cjs');
+        writeFileSync(preload, "const fs = require('node:fs');\nif (process.argv[2] === 'progress') {" + body + "}\nrequire('node:module').syncBuiltinESMExports();");
+        const merged = progress(ctx, 'merge', 'A', { NODE_OPTIONS: '--require ' + JSON.stringify(preload), TEST_LOCK: lock });
+        expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+        expect(readdirSync(join(ctx.cwd, '.xm', 'plan', RUN)).filter((file) => file.startsWith('merge.lock'))).toEqual([]);
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
   test('a merge waits for a start that is running', async () => {
     const ctx = setup();
     try {
@@ -1046,6 +1314,54 @@ describe('xm build progress lanes: commands that overlap', () => {
       expect(started.code, started.stderr).toBe(0);
       expect(merged.code, merged.stderr + merged.stdout).toBe(0);
       expect(existsSync(join(ctx.cwd, '.xm', 'plan', RUN, 'merge.lock'))).toBe(false);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  // The preload shortens any time limit on a git command that runs hooks, so that a hook of one
+  // second stands for one that outlasts the limit.
+  function slowHook(ctx, name) {
+    const preload = join(ctx.aux, 'short-limit.cjs');
+    writeFileSync(preload, `
+const childProcess = require('node:child_process');
+const { spawnSync } = childProcess;
+childProcess.spawnSync = (command, args, options) => {
+  const runsHooks = command === 'git' && (args[0] === 'commit' || (args[0] === 'merge' && args[1] !== '--abort'));
+  return spawnSync(command, args, runsHooks && options?.timeout ? { ...options, timeout: 300 } : options);
+};
+require('node:module').syncBuiltinESMExports();
+`);
+    const hook = join(ctx.cwd, '.git', 'hooks', name);
+    writeFileSync(hook, '#!/bin/sh\nsleep 1\npwd -P >> "' + join(ctx.aux, 'hook-ended') + '"\n');
+    chmodSync(hook, 0o755);
+    return { NODE_OPTIONS: '--require ' + preload };
+  }
+
+  const lastHook = (ctx) => readFileSync(join(ctx.aux, 'hook-ended'), 'utf8').trim().split('\n').at(-1);
+
+  test('a merge waits for a slow commit hook in the root', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const merged = progress(ctx, 'merge', 'A', slowHook(ctx, 'pre-commit'));
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(lastHook(ctx)).toBe(ctx.cwd);
+      expect(statuses(ctx).A).toBe('verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a verify waits for a slow merge hook while it brings the lane up to the root', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      const path = startLane(ctx, 'B');
+      writeFileSync(join(path, 'src', 'b.txt'), 'B\n');
+      laneVerified(ctx, 'A');
+      expect(progress(ctx, 'merge', 'A').code).toBe(0);
+      const verified = progress(ctx, 'verify', 'B', slowHook(ctx, 'pre-merge-commit'));
+      expect(verified.code, verified.stderr + verified.stdout).toBe(0);
+      expect(lastHook(ctx)).toBe(path);
+      expect(existsSync(join(path, 'src', 'a.txt'))).toBe(true);
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 

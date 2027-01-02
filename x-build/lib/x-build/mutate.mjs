@@ -14,6 +14,7 @@ import { buildEscapeRow } from './escape-ledger.mjs';
 import { resolveMainRepoRoot, validateIdSegment } from './worktree-shared.mjs';
 import { getExplicitProject } from './core.mjs';
 import { ADAPTERS, MUTANT_STATUSES } from './mutate-adapters.mjs';
+import { killProcessGroup } from './process-group.mjs';
 
 // Whole-run ceiling. Each tool sizes its per-mutant timeout from the baseline;
 // this only stops a run that has stalled from holding the shell indefinitely.
@@ -181,7 +182,7 @@ function runTool(argv, { cwd, timeoutMs, signal, env }) {
   return new Promise(resolveRun => {
     let child = null, output = '', timedOut = false, aborted = false, settled = false;
     // Tools spawn build and test processes of their own; the whole group goes.
-    const killGroup = () => { if (child?.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
+    const killGroup = () => killProcessGroup(child);
     const onAbort = () => { aborted = true; killGroup(); };
     const timer = setTimeout(() => { timedOut = true; killGroup(); }, Math.max(1, timeoutMs));
     const finish = fields => {

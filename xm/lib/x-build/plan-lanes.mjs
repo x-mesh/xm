@@ -1,6 +1,6 @@
 /** Lane mode of `xm build progress`: each task that can run beside another one runs in its own git worktree, and the root merges the lanes one at a time. */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { exitFail, modifyJSON } from './cli-io.mjs';
 import { sleepSync } from './json-file.mjs';
@@ -13,6 +13,7 @@ import { runsInLane, startsAfter } from './plan-schedule.mjs';
 const LANE_STATES = ['in_progress', 'lane_verified', 'merge_conflict'];
 // A merge that runs commands in the root can take minutes, so a start gives up early and names
 // it. A start only creates a worktree, so a merge waits long enough for a large checkout.
+const NO_HARD_LINKS = ['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS'];
 const START_WAITS_MS = 5_000;
 const MERGE_WAITS_MS = 30_000;
 // A killed start leaves its file, and its pid can go to another process. No start runs this long.
@@ -36,8 +37,14 @@ function progressCommand(session, sub, task) {
   return 'xm build progress ' + sub + ' --plan ' + session.runId + ' --task ' + task.id;
 }
 
-function git(cwd, args) {
-  return spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: MAX_GIT_BUFFER, timeout: 30000 });
+function git(cwd, args, { timeout = 30000 } = {}) {
+  return spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: MAX_GIT_BUFFER, timeout });
+}
+
+// The project's commit and merge hooks can run a whole test suite. git-kit runs the same hooks
+// without a limit, and stopping git halfway leaves a part of the merge behind.
+function gitWithHooks(cwd, args) {
+  return git(cwd, args, { timeout: 0 });
 }
 
 function gitOut(cwd, args) {
@@ -61,29 +68,22 @@ function parseEnvelope(result) {
 }
 
 // git-kit is resolved as batch.mjs does: X_BUILD_GK_ARGV (a JSON argv) or `git-kit`.
-function gk(cwd, args) {
+function gk(cwd, args, env = {}) {
   let command;
   try { command = process.env.X_BUILD_GK_ARGV ? JSON.parse(process.env.X_BUILD_GK_ARGV) : ['git-kit']; } catch (error) { return fail('X_BUILD_GK_ARGV is not valid JSON: ' + error.message); }
   if (!Array.isArray(command) || !command.length || !command.every((item) => typeof item === 'string')) fail('X_BUILD_GK_ARGV must be a non-empty JSON string array');
-  const result = spawnSync(command[0], [...command.slice(1), ...args], { cwd, encoding: 'utf8', env: { ...process.env, GK_AGENT: '1' } });
+  const result = spawnSync(command[0], [...command.slice(1), ...args], { cwd, encoding: 'utf8', env: { ...process.env, GK_AGENT: '1', ...env } });
   const envelope = result.error ? null : parseEnvelope(result);
   const message = result.error?.message || envelope?.error?.message
     || (envelope ? 'state ' + envelope.state : 'no agent envelope: ' + String(result.stderr || result.stdout || '').trim().slice(-300));
   return { ok: envelope?.state === 'ok', envelope, message, status: result.status };
 }
 
-// Paths with uncommitted changes. -z keeps paths unquoted and lists both sides of a rename;
-// --untracked-files=all names each new file instead of its directory.
+// Paths with uncommitted changes. -z keeps paths unquoted; --no-renames lists a rename as a
+// deletion and a new file; --untracked-files=all names each new file instead of its directory.
 function changedPaths(cwd, { untracked }) {
-  const entries = gitOut(cwd, ['status', '--porcelain=v1', '-z', untracked ? '--untracked-files=all' : '--untracked-files=no']).split('\0');
-  const paths = [];
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    if (!entry) continue;
-    paths.push(entry.slice(3));
-    if (entry[0] === 'R' || entry[0] === 'C') paths.push(entries[++i]);
-  }
-  return [...new Set(paths)];
+  const entries = gitOut(cwd, ['status', '--porcelain=v1', '-z', '--no-renames', untracked ? '--untracked-files=all' : '--untracked-files=no']).split('\0');
+  return [...new Set(entries.filter(Boolean).map((entry) => entry.slice(3)))];
 }
 
 function rootTrackedChanges(root) {
@@ -186,10 +186,10 @@ export function waitForMerge(session, task) {
   const deadline = Date.now() + START_WAITS_MS;
   for (;;) {
     writeFileSync(path, '');
-    const pid = mergeLockHolder(session);
-    if (!pidAlive(pid)) break;
+    const pid = runningMerge(session);
+    if (!pid) break;
     leave();
-    if (Date.now() >= deadline) fail('task ' + task.id + ' cannot start: `xm build progress merge` is running (pid ' + pid + ') and changes the repository root; run `' + progressCommand(session, 'start', task) + '` again when it ends');
+    if (Date.now() >= deadline) fail('task ' + task.id + ' cannot start: `xm build progress merge` is running (pid ' + pid + ') and changes the repository root; run `' + progressCommand(session, 'start', task) + '` again when it ends. If that process is not a merge, remove ' + join(session.dir, 'merge.lock'));
     sleepSync(50);
   }
   // This start was sent for the lane, and that lane is gone.
@@ -267,10 +267,24 @@ function ownChanges(session, task, lane, again) {
   const uncommitted = changedPaths(path, { untracked: true });
   const laneTip = gitOut(path, ['rev-parse', 'HEAD']).trim();
   const mergeBase = gitOut(root, ['merge-base', gitHead(root), laneTip]).trim();
-  const committed = gitOut(root, ['diff', '--name-only', '-z', mergeBase, laneTip]).split('\0').filter(Boolean);
+  const committed = gitOut(root, ['diff', '--name-only', '--no-renames', '-z', mergeBase, laneTip]).split('\0').filter(Boolean);
   const outside = [...new Set([...uncommitted, ...committed])].filter((file) => !task.expected_files.includes(file));
   if (outside.length) fail('the lane of ' + task.id + ' changes files outside its expected_files: ' + outside.join(', ') + '; restore them in ' + path + ' (a committed change needs a commit that reverts it), then run `' + again + '`');
   return uncommitted;
+}
+
+function shellQuote(text) {
+  return "'" + text.replaceAll("'", "'\\''") + "'";
+}
+
+// git status does not list ignored files, so the merge would leave them out and the removal of
+// the lane would delete them.
+function refuseIgnoredFiles(session, task, record, again) {
+  const { path } = record.lane;
+  const ignored = gitOut(path, ['--literal-pathspecs', 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...task.expected_files]).split('\0').filter(Boolean);
+  const now = hashFiles(path, ignored);
+  const lost = ignored.filter((file) => now[file] !== record.baseline_files[file]);
+  if (lost.length) fail('git ignores expected files of ' + task.id + ' that changed in its lane: ' + lost.join(', ') + '; the merge would leave them out. To merge them, run `git -C ' + shellQuote(path) + ' --literal-pathspecs add -f -- ' + lost.map(shellQuote).join(' ') + '`; to leave them out, move them out of the lane. Then run `' + again + '`');
 }
 
 // The git tree of the files in the lane, committed or not: names, content, modes, and links.
@@ -290,11 +304,17 @@ function laneTree(path) {
   }
 }
 
+// git-kit commit refuses the old name of a rename that git status detects. This is the variable
+// that `git -c` sets, and its last entry wins over every other git setting, inherited ones included.
+function withoutRenames() {
+  return { GIT_CONFIG_PARAMETERS: [process.env.GIT_CONFIG_PARAMETERS, "'status.renames=false'"].filter(Boolean).join(' ') };
+}
+
 function commitLane(session, task, lane, again) {
   const { path } = lane;
   const uncommitted = ownChanges(session, task, lane, again);
   if (!uncommitted.length) return;
-  const made = gk(path, ['commit', '-m', laneCommitMessage(task), '--', ...uncommitted]);
+  const made = gk(path, ['commit', '-m', laneCommitMessage(task), '--', ...uncommitted], withoutRenames());
   if (!made.ok) fail('`git-kit commit` in lane ' + path + ' failed: ' + made.message);
 }
 
@@ -311,10 +331,11 @@ function updateLane(session, task, record, json) {
   if (missing.length) failMissing(session, task, 'cannot be verified', missing, again);
   // Checked before the commands: they must not pass because of a file that the merge leaves out.
   ownChanges(session, task, lane, again);
+  refuseIgnoredFiles(session, task, record, again);
   const head = gitHead(session.root);
   if (isAncestor(lane.path, head, 'HEAD')) return;
   commitLane(session, task, lane, again);
-  const merged = git(lane.path, ['merge', '--no-ff', '-m', 'chore(lane): update from the root (' + task.id + ')', head]);
+  const merged = gitWithHooks(lane.path, ['merge', '--no-ff', '-m', 'chore(lane): update from the root (' + task.id + ')', head]);
   if (!merged.error && merged.status === 0) return;
   const detail = String(merged.stdout || merged.stderr || merged.error?.message || '').trim();
   if (!hasMergeHead(lane.path)) fail('merging the root into lane ' + lane.path + ' failed: ' + detail);
@@ -322,7 +343,7 @@ function updateLane(session, task, record, json) {
   return reportConflict(session, task, record, detail, json);
 }
 
-export function verifyLane(session, task, record, json) {
+export async function verifyLane(session, task, record, json) {
   if (!record || !LANE_STATES.includes(record.state) || !record.lane) fail('task ' + task.id + ' has no lane record; run `' + progressCommand(session, 'start', task) + '` first');
   if (record.task_hash !== taskHash(task)) fail('plan task ' + task.id + ' changed since start; run `xm build progress start` again');
   const path = record.lane.path;
@@ -332,7 +353,7 @@ export function verifyLane(session, task, record, json) {
   updateLane(session, task, record, json);
   const verifiedTree = laneTree(path);
   for (const command of ownCommands(task)) {
-    const result = runCommand(session, command, path);
+    const result = await runCommand(session, command, path);
     if (result.status === 0 && !result.error) continue;
     const exit = result.status ?? (result.error?.code || result.signal || 'unknown');
     // A lane that fails its commands is not ready to merge, whatever it passed before.
@@ -357,26 +378,67 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
 
-function mergeLockHolder(session) {
-  try { return Number.parseInt(readFileSync(join(session.dir, 'merge.lock'), 'utf8'), 10); } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+// When the process started, in a form that stays the same while it runs, or null when the system
+// does not tell. Linux derives the date that ps prints from the wall clock, so a clock change
+// would alter it there; the boot id and the start tick do not change.
+function processStart(pid) {
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
+      const startTick = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+      return startTick ? readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() + ' ' + startTick : null;
+    } catch { return null; }
+  }
+  const shown = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000, env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } });
+  return shown.status === 0 ? shown.stdout.trim() || null : null;
+}
+
+// The pid of the merge that holds the lock, or null. The pid of a killed merge can go to another
+// process, which has another start. A start that is missing or cannot be read counts as held: a
+// merge has no time limit, and a second one must never run beside it.
+function runningMerge(session) {
+  let content;
+  try { content = readFileSync(join(session.dir, 'merge.lock'), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+  const [first, recorded] = content.split('\n');
+  const pid = Number.parseInt(first, 10);
+  if (!pidAlive(pid)) return null;
+  const actual = recorded ? processStart(pid) : null;
+  return actual && actual !== recorded ? null : pid;
 }
 
 // Two merges at once would interleave in the root's index and working tree, so the root merges
-// one lane at a time. The lock holds the pid: a lock whose process has died is taken over.
+// one lane at a time. The lock holds the pid and the start of its process: a lock whose process
+// has ended is taken over.
 // fail() ends the process, so the lock is also released from an exit handler.
 function takeMergeLock(session) {
   const path = join(session.dir, 'merge.lock');
+  const start = processStart(process.pid);
+  const own = process.pid + (start ? '\n' + start : '');
+  // The link makes the lock appear with its content. Another merge would take an empty lock for
+  // one whose process has ended.
   const take = (file = path) => {
-    try { writeFileSync(file, String(process.pid), { flag: 'wx' }); return true; } catch (error) {
+    const written = file + '.' + process.pid;
+    // A killed merge with this pid can leave this name as a second link to the lock itself.
+    rmSync(written, { force: true });
+    writeFileSync(written, own);
+    try {
+      try { linkSync(written, file); } catch (error) {
+        // exFAT and some network file systems have no hard links.
+        if (!NO_HARD_LINKS.includes(error.code)) throw error;
+        writeFileSync(file, own, { flag: 'wx' });
+      }
+      return true;
+    } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       return false;
+    } finally {
+      rmSync(written, { force: true });
     }
   };
-  const holder = () => mergeLockHolder(session);
-  const busy = (pid) => fail('another `xm build progress merge` holds ' + path + ' (pid ' + pid + '); wait for it to finish, then run merge again');
+  const busy = (pid) => fail('another `xm build progress merge` holds ' + path + ' (pid ' + pid + '); wait for it to finish, then run merge again. If that process is not a merge, remove ' + path);
   if (!take()) {
-    const stale = holder();
-    if (pidAlive(stale)) busy(stale);
+    const running = runningMerge(session);
+    if (running) busy(running);
     // Two merges can find the same dead lock. Only the one that holds the takeover file removes
     // it, after it reads the lock again: otherwise one of them could remove the lock the other
     // has just taken, and both would merge at once.
@@ -384,20 +446,19 @@ function takeMergeLock(session) {
     if (!take(takeover)) fail('another `xm build progress merge` is replacing the stale lock ' + path + '; run merge again. If no merge is running, remove ' + takeover);
     // fail() exits the process without running finally blocks, so the takeover file is removed
     // before any refusal.
-    const current = holder();
-    const live = current !== stale && pidAlive(current);
+    const live = runningMerge(session);
     let taken = false;
     if (!live) {
       try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       taken = take();
     }
     try { unlinkSync(takeover); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (live) busy(current);
+    if (live) busy(live);
     if (!taken) fail('another `xm build progress merge` took ' + path + ' while its stale lock was replaced; run merge again');
   }
   const release = () => {
     try {
-      if (readFileSync(path, 'utf8') === String(process.pid)) unlinkSync(path);
+      if (readFileSync(path, 'utf8') === own) unlinkSync(path);
     } catch (error) {
       if (error.code !== 'ENOENT') console.error('could not remove ' + path + ': ' + error.message);
     }
@@ -413,7 +474,7 @@ export async function cmdMerge(args, json) {
   const release = takeMergeLock(session);
   try {
     waitForStarts(session);
-    mergeLane(session, task, mergeableRecord(session, task), json);
+    await mergeLane(session, task, mergeableRecord(session, task), json);
   } finally {
     release();
   }
@@ -460,7 +521,7 @@ function reportConflict(session, task, record, message, json) {
   return exitFail(VERIFY_FAILED, 'merge conflict');
 }
 
-function mergeLane(session, task, record, json) {
+async function mergeLane(session, task, record, json) {
   const { root } = session;
   const { branch, path } = record.lane;
   const again = progressCommand(session, 'merge', task);
@@ -469,6 +530,8 @@ function mergeLane(session, task, record, json) {
   if (dirty.length) fail('the repository root has uncommitted changes to ' + dirty.join(', ') + '; commit or stash them, then run `' + again + '`');
   if (!existsSync(path)) fail('lane worktree of ' + task.id + ' not found at ' + path);
 
+  // Checked again: the commands of the lane can write such a file after verify looked.
+  refuseIgnoredFiles(session, task, record, again);
   const before = gitHead(root);
   const uncommitted = changedPaths(path, { untracked: true });
   const laneTip = gitOut(path, ['rev-parse', 'HEAD']).trim();
@@ -498,7 +561,7 @@ function mergeLane(session, task, record, json) {
   // files are not compared: the plan-wide commands run in the root with the last task.
   const checked = !untracked && gitOut(root, ['write-tree']).trim() === record.lane_verified_tree;
   for (const command of checked ? [] : ownCommands(task)) {
-    const result = runCommand(session, command);
+    const result = await runCommand(session, command);
     if (result.status === 0 && !result.error) continue;
     const exit = result.status ?? (result.error?.code || result.signal || 'unknown');
     abortMerge(session, before);
@@ -507,7 +570,7 @@ function mergeLane(session, task, record, json) {
     else console.error('merge of lane ' + branch + ' aborted: `' + command + '` exited with ' + exit + ' in the repository root after the merge. ' + task.id + ' stays lane_verified; fix it in the lane, then verify and merge again');
     return exitFail(VERIFY_FAILED, 'verification failed');
   }
-  const concluded = git(root, ['commit', '--no-edit']);
+  const concluded = gitWithHooks(root, ['commit', '--no-edit']);
   if (concluded.error || concluded.status !== 0) {
     const detail = String(concluded.stderr || concluded.stdout || concluded.error?.message || '').trim();
     abortMerge(session, before);
@@ -519,12 +582,12 @@ function mergeLane(session, task, record, json) {
 // Records a committed merge, removes the lane, and decides the task as a root task. With
 // `recovered`, the merge was committed by an earlier run that stopped before recording it, so
 // the task's commands run again in the root first: the root can have moved since.
-function concludeMerge(session, task, lane, mergeCommit, json, { recovered = false } = {}) {
+async function concludeMerge(session, task, lane, mergeCommit, json, { recovered = false } = {}) {
   const { root } = session;
   const { branch, path } = lane;
   if (recovered) {
     for (const command of ownCommands(task)) {
-      const result = runCommand(session, command);
+      const result = await runCommand(session, command);
       if (result.status === 0 && !result.error) continue;
       const exit = result.status ?? (result.error?.code || result.signal || 'unknown');
       markMerged(session, task, mergeCommit);
