@@ -3,7 +3,7 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, cpSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, cpSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -447,6 +447,43 @@ describe('overlapping commands', () => {
     }
     expect(existsSync(join(p.root, 'memories', 'mem-001.md'))).toBe(true);
   });
+
+  test('a save that cannot replace the index leaves the backup unchanged', () => {
+    const p = project();
+    p.run('save', 'kept', '--type', 'decision');
+    const before = readFileSync(`${p.index}.bak`, 'utf8');
+    mkdirSync(`${p.index}.tmp`);
+    const r = p.run('save', 'late', '--type', 'decision');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('EISDIR');
+    expect(readFileSync(`${p.index}.bak`, 'utf8')).toBe(before);
+    expect(p.titles()).toEqual(['kept']);
+  });
+
+  test.each([300, 1500])('a lock that this user cannot read is waited for (held %i ms)', async (heldMs) => {
+    const p = project();
+    chmodSync(p.dir, 0o777);
+    const target = join(p.dir, 'shared.json');
+    const lock = `${target}.lock`;
+    writeFileSync(lock, String(process.pid));
+    chmodSync(lock, 0o000);
+    const module = new URL('../x-build/lib/x-build/json-file.mjs', import.meta.url).href;
+    // root can read every file, so the child drops to another user first.
+    const script = `import { withFileLock } from ${JSON.stringify(module)};
+      if (process.getuid() === 0) process.setuid(65534);
+      console.log('ready');
+      withFileLock(${JSON.stringify(target)}, () => console.log('acquired'));`;
+    const child = spawn('node', ['--input-type=module', '-e', script]);
+    let output = '';
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    child.stdout.on('data', (chunk) => {
+      if (!output.includes('ready')) setTimeout(() => rmSync(lock), heldMs);
+      output += chunk;
+    });
+    const status = await new Promise((done) => child.on('close', done));
+    expect(output).toBe('ready\nacquired\n');
+    expect(status).toBe(0);
+  }, 20000);
 
   test('read commands do not create the index', () => {
     const p = project();

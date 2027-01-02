@@ -83,7 +83,13 @@ function reclaimDeadOwner(lockPath) {
 }
 
 function deadStaleOwner(path) {
-  const pid = Number(readFileSync(path, 'utf8'));
+  let pid;
+  try { pid = Number(readFileSync(path, 'utf8')); }
+  catch (error) {
+    // Another user's private lock in a shared directory: the owner is unknown, so wait for it.
+    if (error.code === 'EACCES') return false;
+    throw error;
+  }
   const age = Date.now() - statSync(path).mtimeMs;
   // A writer killed between creating the lock and writing its PID leaves no owner to check.
   if (!Number.isSafeInteger(pid) || pid <= 0) return age > UNKNOWN_OWNER_MS;
