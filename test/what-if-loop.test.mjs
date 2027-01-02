@@ -251,6 +251,23 @@ describe('rounds', () => {
     expect(git(repo, 'branch', '--list', branch)).toBe('');
   });
 
+  test('stop ends the loop even when git refuses to remove a worktree', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree } = open();
+    crash('before', 'worktree remove', 'finish', '--round', '1', '--summary', 'done');
+    git(repo, 'worktree', 'lock', worktree);
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(root, 'bin', 'git'), `#!/bin/sh\nif [ "$1 $2" = "worktree remove" ]; then echo 'no permission' >&2; exit 1; fi\nexec ${real} "$@"\n`);
+    const refused = cliWith({ PATH: `${join(root, 'bin')}:${process.env.PATH}` }, repo, 'loop', 'stop', '--reason', 'enough');
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(`could not remove the worktree ${worktree}: no permission`);
+    const { loop: id, ...status } = loop('status').json;
+    expect(status).toMatchObject({ state: 'stopped', stop_reason: 'enough' });
+    expect(loop('start', '--topic', 'other', '--rounds', '2').code).toBe(0);
+    expect(loop('next', '--id', id).json).toMatchObject({ action: 'stop', stop_reason: 'enough' });
+    expect(git(repo, 'worktree', 'list')).not.toContain(worktree);
+  });
+
   test.each([
     ['edits a tracked file', "require('fs').writeFileSync('app.js', 'formatted');"],
     ['commits', "require('fs').writeFileSync('app.js', 'formatted'); require('child_process').execSync('git commit -qam formatted');"],
