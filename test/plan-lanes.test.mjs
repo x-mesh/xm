@@ -511,6 +511,64 @@ describe('xm build progress lanes: review fixes', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  function ignoredLane(aVerify) {
+    const plan = envelope({ aVerify });
+    plan.tasks[1].expected_files = ['src/a.txt', 'src/gen.json'];
+    const ctx = setup(plan);
+    writeFileSync(join(ctx.cwd, '.gitignore'), '.xm/\nsrc/gen.json\n');
+    git(ctx.cwd, 'add', '.gitignore');
+    git(ctx.cwd, 'commit', '-qm', 'ignore');
+    finishP(ctx);
+    const path = startLane(ctx, 'A');
+    writeFileSync(join(path, 'src', 'a.txt'), 'a\n');
+    return { ctx, path, generated: join(path, 'src', 'gen.json') };
+  }
+
+  test('verify refuses a lane whose expected file is ignored by git, and the named command gets it merged', () => {
+    const { ctx, path, generated } = ignoredLane(['test -f src/gen.json']);
+    try {
+      writeFileSync(generated, '{}\n');
+      const refused = progress(ctx, 'verify', 'A');
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('src/gen.json');
+      expect(progressFile(ctx).tasks.A.state).toBe('in_progress');
+      expect(refused.stderr).toContain('git -C ' + path + ' add -f -- src/gen.json');
+      git(path, 'add', '-f', '--', 'src/gen.json');
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(readFileSync(join(ctx.cwd, 'src', 'gen.json'), 'utf8')).toBe('{}\n');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('merge keeps a lane whose verify command generated an ignored expected file', () => {
+    const { ctx, generated } = ignoredLane(['echo {} > src/gen.json']);
+    try {
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+      const head = git(ctx.cwd, 'rev-parse', 'HEAD');
+      const refused = progress(ctx, 'merge', 'A');
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('src/gen.json');
+      expect(existsSync(generated)).toBe(true);
+      expect(git(ctx.cwd, 'rev-parse', 'HEAD')).toBe(head);
+      expect(progressFile(ctx).tasks.A.state).toBe('lane_verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a merge that was committed but not recorded keeps a lane with an ignored expected file', () => {
+    const { ctx, path, generated } = ignoredLane(['echo {} > src/gen.json']);
+    try {
+      expect(progress(ctx, 'verify', 'A').code).toBe(0);
+      git(path, 'add', 'src/a.txt');
+      git(path, 'commit', '-qm', 'chore(lane): Lane A (A)');
+      git(ctx.cwd, 'merge', '--no-ff', '--no-edit', 'xm-lane/' + RUN + '/A');
+      const refused = progress(ctx, 'merge', 'A');
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('src/gen.json');
+      expect(existsSync(generated)).toBe(true);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
   test('a task started in the root before the plan turned lanes on stays a root task', () => {
     const ctx = setup(envelope({ lanes: false }));
     try {
