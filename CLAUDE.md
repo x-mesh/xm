@@ -273,7 +273,7 @@ Each `task_complete` event records `model`, `role`, `cost_usd`, `cost_source`, `
 
 This applies to every plugin that `scripts/sync-bundle.sh` mirrors into `xm/skills/` (the plugin loop under `=== Syncing SKILL.md files ===` is the source of truth; 18 `x-*/skills/*/SKILL.md` sources at present). Skills that exist only under `xm/skills/` (batch, what-if, handoff, handon, inbox, kit, land, later, local-fix, mutate, ship, toss, write, writing-muse) are xm-native and are edited in place.
 
-**Enforcement:** `.claude/hooks/block-marketplace-copy.mjs` is wired as a PreToolUse hook in `.claude/settings.json` and will deny any Edit/Write/MultiEdit/NotebookEdit targeting a marketplace copy. If you see a block, follow the source path in the error message and re-run `scripts/sync-bundle.sh` when done. The hook mirrors the protected set from `scripts/sync-bundle.sh`, so keep them in lockstep when adding new synced files.
+**Enforcement:** `.claude/hooks/block-marketplace-copy.mjs` is wired as a PreToolUse hook in `.claude/settings.json` and will deny any Edit/Write/MultiEdit/NotebookEdit targeting a marketplace copy. If you see a block, follow the source path in the error message and re-run `scripts/sync-bundle.sh` when done. The hook finds the source with `.claude/hooks/marketplace-copies.mjs`, and it also covers modules that one plugin copies from another, such as `x-panel/lib/x-build/`. `test/block-marketplace-copy.test.mjs` compares it with the output of `scripts/sync-bundle.sh --check` and fails when a new synced file is not blocked.
 
 ## Lessons (x-humble)
 <!-- Section managed by x-humble. Manual editing allowed. -->
