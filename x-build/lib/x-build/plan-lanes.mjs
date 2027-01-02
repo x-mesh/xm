@@ -13,6 +13,7 @@ import { runsInLane } from './plan-schedule.mjs';
 const LANE_STATES = ['in_progress', 'lane_verified', 'merge_conflict'];
 // A merge that runs commands in the root can take minutes, so a start gives up early and names
 // it. A start only creates a worktree, so a merge waits long enough for a large checkout.
+const NO_HARD_LINKS = ['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS'];
 const START_WAITS_MS = 5_000;
 const MERGE_WAITS_MS = 30_000;
 // A killed start leaves its file, and its pid can go to another process. No start runs this long.
@@ -355,8 +356,17 @@ function takeMergeLock(session) {
   // one whose process has ended.
   const take = (file = path) => {
     const written = file + '.' + process.pid;
+    // A killed merge with this pid can leave this name as a second link to the lock itself.
+    rmSync(written, { force: true });
     writeFileSync(written, own);
-    try { linkSync(written, file); return true; } catch (error) {
+    try {
+      try { linkSync(written, file); } catch (error) {
+        // exFAT and some network file systems have no hard links.
+        if (!NO_HARD_LINKS.includes(error.code)) throw error;
+        writeFileSync(file, own, { flag: 'wx' });
+      }
+      return true;
+    } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       return false;
     } finally {

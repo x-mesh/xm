@@ -1125,6 +1125,29 @@ describe('xm build progress lanes: commands that overlap', () => {
     } finally { writeFileSync(go, ''); release(ctx); cleanup(ctx); }
   }, TIMEOUT);
 
+  for (const [name, body] of [
+    ['on a file system without hard links', `fs.linkSync = () => { throw Object.assign(new Error('link'), { code: 'ENOTSUP' }); };`],
+    ['after a merge with the same pid was killed while it published its lock', `
+      const lock = process.env.TEST_LOCK;
+      const own = lock + '.' + process.pid;
+      fs.writeFileSync(own, '2147483646');
+      fs.linkSync(own, lock);`],
+  ]) {
+    test('a merge runs ' + name, () => {
+      const ctx = setup();
+      try {
+        finishP(ctx);
+        laneVerified(ctx, 'A');
+        const lock = join(ctx.cwd, '.xm', 'plan', RUN, 'merge.lock');
+        const preload = join(ctx.aux, 'preload.cjs');
+        writeFileSync(preload, "const fs = require('node:fs');\nif (process.argv[2] === 'progress') {" + body + "}\nrequire('node:module').syncBuiltinESMExports();");
+        const merged = progress(ctx, 'merge', 'A', { NODE_OPTIONS: '--require ' + JSON.stringify(preload), TEST_LOCK: lock });
+        expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+        expect(readdirSync(join(ctx.cwd, '.xm', 'plan', RUN)).filter((file) => file.startsWith('merge.lock'))).toEqual([]);
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
   test('a merge waits for a start that is running', async () => {
     const ctx = setup();
     try {
