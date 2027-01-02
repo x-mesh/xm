@@ -975,6 +975,99 @@ describe('xm build progress lanes: commands that overlap', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  // Killed while git-kit holds the merge, so the lock is the one that the command itself wrote.
+  async function killMerge(ctx, id) {
+    const child = spawn('node', [CLI, 'progress', 'merge', '--plan', RUN, '--task', id, '--json'], {
+      cwd: ctx.cwd, stdio: 'ignore', env: { ...process.env, XM_ROOT: join(ctx.cwd, '.xm'), X_BUILD_ROOT: undefined, XKIT_SERVER: undefined, ...ctx.env, HOLD_DIR: ctx.aux, FAKE_GK_HOLD: 'merge' },
+    });
+    const closed = new Promise((done) => child.on('close', done));
+    await held(ctx);
+    child.kill('SIGKILL');
+    await closed;
+    release(ctx);
+    git(ctx.cwd, 'merge', '--abort');
+    return child.pid;
+  }
+
+  test('a merge lock left by a killed merge stops neither a start nor a merge when its pid belongs to another process', async () => {
+    const ctx = setup();
+    let other;
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      const killed = await killMerge(ctx, 'A');
+      // macOS tells the start of a process in whole seconds, and no pid is reused that soon.
+      await sleep(1100);
+      other = spawn('sleep', ['60'], { stdio: 'ignore' });
+      const lock = join(ctx.cwd, '.xm', 'plan', RUN, 'merge.lock');
+      const left = readFileSync(lock, 'utf8');
+      expect(Number.parseInt(left, 10)).toBe(killed);
+      writeFileSync(lock, left.replace(/^\d+/, String(other.pid)));
+      const started = progress(ctx, 'start', 'B');
+      expect(started.code, started.stderr).toBe(0);
+      const merged = progress(ctx, 'merge', 'A');
+      expect(merged.code, merged.stderr + merged.stdout).toBe(0);
+      expect(existsSync(lock)).toBe(false);
+    } finally { other?.kill('SIGKILL'); cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a merge that is still running keeps its lock, however old the lock is and whatever the locale and time zone are', async () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      laneVerified(ctx, 'B');
+      const running = progressAsync(ctx, 'merge', 'A', { FAKE_GK_HOLD: 'merge', TZ: 'UTC', LC_ALL: 'C' });
+      await held(ctx);
+      const lock = join(ctx.cwd, '.xm', 'plan', RUN, 'merge.lock');
+      const content = readFileSync(lock, 'utf8');
+      utimesSync(lock, new Date(0), new Date(0));
+      const second = progress(ctx, 'merge', 'B', { TZ: 'Asia/Seoul', LC_ALL: 'ko_KR.UTF-8' });
+      expect(second.code).toBe(1);
+      expect(second.stderr).toContain('pid ' + Number.parseInt(content, 10));
+      expect(readFileSync(lock, 'utf8')).toBe(content);
+      release(ctx);
+      expect((await running).code).toBe(0);
+    } finally { release(ctx); cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a merge that stops while it writes its lock does not run beside the merge that came after it', async () => {
+    const ctx = setup();
+    const reached = join(ctx.aux, 'reached');
+    const go = join(ctx.aux, 'go-first');
+    try {
+      finishP(ctx);
+      laneVerified(ctx, 'A');
+      laneVerified(ctx, 'B');
+      const pause = join(ctx.aux, 'pause.cjs');
+      writeFileSync(pause, `
+        const fs = require('node:fs');
+        const write = fs.writeFileSync;
+        fs.writeFileSync = (file, data, options) => {
+          if (!String(file).includes('merge.lock') || String(file).includes('takeover')) return write(file, data, options);
+          const fd = fs.openSync(file, options?.flag || 'w');
+          write(${JSON.stringify(reached)}, '');
+          while (!fs.existsSync(${JSON.stringify(go)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+          fs.writeSync(fd, String(data));
+          fs.closeSync(fd);
+        };
+        require('node:module').syncBuiltinESMExports();
+      `);
+      const first = progressAsync(ctx, 'merge', 'A', { NODE_OPTIONS: '--require ' + JSON.stringify(pause) });
+      for (let i = 0; i < 1000 && !existsSync(reached); i++) await sleep(20);
+      expect(existsSync(reached)).toBe(true);
+      const second = progressAsync(ctx, 'merge', 'B', { FAKE_GK_HOLD: 'commit' });
+      await held(ctx);
+      writeFileSync(go, '');
+      const refused = await first;
+      release(ctx);
+      expect((await second).code).toBe(0);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain('another `xm build progress merge` holds');
+      expect(statuses(ctx)).toMatchObject({ A: 'lane_verified', B: 'verified' });
+    } finally { writeFileSync(go, ''); release(ctx); cleanup(ctx); }
+  }, TIMEOUT);
+
   test('a merge waits for a start that is running', async () => {
     const ctx = setup();
     try {
