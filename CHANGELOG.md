@@ -10,6 +10,26 @@ bumps shipped in each marketplace release.
 
 ## [Unreleased]
 
+## [2.61.0] - 2027-01-02
+
+### Added
+
+- **xm:** `/xm:what-if-loop` and `xm what-if loop` run many challenges after one approval. Each round uses a new agent in its own worktree and a recorded verdict. The loop stops at a round or time limit, after three rounds in a row without a new defect or improvement, or after two errors in a row.
+- **xm:** `/xm:what-if` searches a repository for hidden speedups and for rules that the code depends on but no test or type enforces.
+
+### Changed
+
+- **x-memory:** `save` and `forget` write nothing and exit with code 1 when they cannot get the lock within 2.5 seconds. They used to print a warning and save without the lock.
+- **x-memory:** `import` exits with code 1 when an entry was not saved.
+- **x-build, x-dashboard, x-panel:** the lock of a dead process is reclaimed after 1 second instead of 10.
+
+### Fixed
+
+- **x-memory:** entries are no longer lost when several processes save at the same time. The index backup is written before the index is replaced.
+- **xm:** the installer prints the whole `--list` output to a slow pipe.
+
+Plugin versions: x-build 3.32.2, x-dashboard 2.18.6, x-memory 2.1.6, x-panel 0.24.5, xm 2.61.0.
+
 ## [2.54.2] - 2026-12-01
 
 ### Changed
