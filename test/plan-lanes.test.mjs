@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -11,7 +11,8 @@ const TIMEOUT = 60_000;
 
 // A stand-in for git-kit that implements the four subcommands lane mode uses with raw git and
 // prints the agent envelope. FAKE_GK_PRECHECK makes merge report a conflict without starting,
-// as the real git-kit precheck does. FAKE_GK_HOLD names a subcommand that, when its work is done,
+// as the real git-kit precheck does. commit refuses a path that git status does not list as its
+// own change, as the real one does with the old name of a rename. FAKE_GK_HOLD names a subcommand that, when its work is done,
 // creates HOLD_DIR/held and waits for HOLD_DIR/go before it answers.
 const FAKE_GK = `
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
@@ -47,7 +48,11 @@ if (args[0] === 'worktree' && args[1] === 'acquire') {
 if (args[0] === 'commit') {
   const message = args[args.indexOf('-m') + 1];
   const files = args.slice(args.indexOf('--') + 1);
-  const added = git('add', '--', ...files);
+  const changes = git('status', '--porcelain=v1', '-z', '--untracked-files=all').stdout.split('\\0').map((entry) => entry.slice(3));
+  const missing = files.find((file) => !changes.includes(file));
+  if (missing) error('commit', 'commit plan: file "' + missing + '" has no working-tree change');
+  const present = files.filter((file) => existsSync(file));
+  const added = present.length ? git('add', '--', ...present) : { status: 0 };
   if (added.status !== 0) error('commit', added.stderr);
   const made = git('commit', '-q', '-m', message, '--', ...files);
   if (made.status !== 0) error('commit', made.stderr + made.stdout);
@@ -303,6 +308,59 @@ describe('xm build progress lanes', () => {
       expect(committed.stderr).toContain('outside its expected_files: README.md');
       expect(statuses(ctx).A).toBe('lane_verified');
       expect(gkCalls(ctx).some((call) => call[0] === 'merge')).toBe(false);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a lane that commits a rename of a file outside its list is refused by its old name', () => {
+    const ctx = setup();
+    try {
+      finishP(ctx);
+      const path = startLane(ctx, 'A');
+      git(path, 'mv', 'README.md', 'src/a.txt');
+      git(path, 'commit', '-qm', 'move');
+      const moved = progress(ctx, 'verify', 'A');
+      expect(moved.code).toBe(1);
+      expect(moved.stderr).toContain('outside its expected_files: README.md;');
+      git(path, 'checkout', 'HEAD~1', '--', 'README.md');
+      git(path, 'commit', '-qm', 'restore');
+      expect(json(progress(ctx, 'verify', 'A')).status).toBe('lane_verified');
+      expect(json(progress(ctx, 'merge', 'A')).status).toBe('verified');
+      expect(existsSync(join(ctx.cwd, 'README.md'))).toBe(true);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  for (const [name, move] of [
+    ['staged', (path) => git(path, 'mv', 'README.md', 'src/a.txt')],
+    ['marked with git add -N', (path) => { renameSync(join(path, 'README.md'), join(path, 'src', 'a.txt')); git(path, 'add', '-N', 'src/a.txt'); }],
+  ]) {
+    test('a rename ' + name + ' merges when both names are in the list', () => {
+      const plan = envelope();
+      plan.tasks.find((task) => task.id === 'A').expected_files.push('README.md');
+      const ctx = setup(plan);
+      try {
+        finishP(ctx);
+        move(startLane(ctx, 'A'));
+        const verified = progress(ctx, 'verify', 'A');
+        expect(verified.code, verified.stderr).toBe(0);
+        const merged = progress(ctx, 'merge', 'A');
+        expect(merged.code, merged.stderr).toBe(0);
+        expect(existsSync(join(ctx.cwd, 'README.md'))).toBe(false);
+        expect(readFileSync(join(ctx.cwd, 'src', 'a.txt'), 'utf8')).toBe('# fixture\n');
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
+  test('a staged rename merges when git -c status.renames=true started the command', () => {
+    const plan = envelope();
+    plan.tasks.find((task) => task.id === 'A').expected_files.push('README.md');
+    const ctx = setup(plan);
+    try {
+      finishP(ctx);
+      git(startLane(ctx, 'A'), 'mv', 'README.md', 'src/a.txt');
+      const inherited = { GIT_CONFIG_PARAMETERS: "'status.renames'='true'" };
+      expect(progress(ctx, 'verify', 'A', inherited).code).toBe(0);
+      const merged = progress(ctx, 'merge', 'A', inherited);
+      expect(merged.code, merged.stderr).toBe(0);
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
