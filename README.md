@@ -859,15 +859,16 @@ xm what-if recheck                           # after a fix, run the reproduced c
 
 Add `.xm/` to `.gitignore` and work on a dedicated branch or worktree. The commands refuse uncommitted changes.
 
-Use `/xm:what-if-loop` to run many challenges without choosing each one:
+Use `/xm:what-if-loop` to run one or more challenges without further questions:
 
 ```bash
+/xm:what-if-loop                             # choose a topic, then one challenge or all of them
 /xm:what-if-loop config saves --all          # search once and run every challenge found
 /xm:what-if-loop parallel builds --rounds 10 # up to 10 rounds, with a new search when the queue is empty
 /xm:what-if-loop --resume                    # continue after an interruption
 ```
 
-It asks for approval once. Each round runs one challenge with a new agent in its own worktree, and the CLI reads the recorded verdict. Confirmed fixes are committed to local branches, and nothing is pushed. The loop stops at the round or time limit, after three rounds in a row without a new defect or improvement, or after two errors in a row. It ends with a report of every round, the branches, and the decisions that it left for you.
+Without a topic, it asks for the topic, searches for challenges, and asks which ones to run. With a topic, it asks for approval once. Each round runs one challenge with a new agent in its own worktree, and the CLI reads the recorded verdict. Confirmed fixes are committed to local branches, and nothing is pushed. The loop stops at the round or time limit, after three rounds in a row without a new defect or improvement, or after two errors in a row. It ends with a report of every round, the branches, and the decisions that it left for you.
 
 ### Mutation testing — `/xm:mutate`
 

@@ -1,17 +1,18 @@
 ---
 name: what-if-loop
-description: Run many what-if challenges on one topic without further questions. Each round takes one challenge in a fresh agent and its own worktree, records the verdict, and commits confirmed fixes to a local branch. Ends with a completion report. Use for /xm:what-if-loop, "보기 전부 수행해줘", "10회 반복해서 찾아줘", "알아서 계속 개선점 찾아줘", or resuming such a loop.
+description: Run what-if challenges on one topic without further questions. Without a topic, asks for the topic first, then for one challenge or all of them. Each round takes one challenge in a fresh agent and its own worktree, records the verdict, and commits confirmed fixes to a local branch. Ends with a completion report. Use for /xm:what-if-loop, "보기 전부 수행해줘", "10회 반복해서 찾아줘", "알아서 계속 개선점 찾아줘", or resuming such a loop.
 ---
 
 # What-if loop — Unattended rounds of measured challenges
 
 <Purpose>
-Work through a queue of `xm:what-if` challenges on one topic, one at a time, with one approval at the start and one completion report at the end. The `xm what-if loop` command owns the queue, the round count, the verdicts, and the stop rules. You only start agents and pass their results to it.
+Work through a queue of `xm:what-if` challenges on one topic, one at a time, with every question at the start and one completion report at the end. The `xm what-if loop` command owns the queue, the round count, the verdicts, and the stop rules. You only start agents and pass their results to it.
 </Purpose>
 
 <Use_When>
 - The user wants every challenge of a menu done, or N rounds on a topic, without choosing each one.
 - The user resumes a loop: `/xm:what-if-loop --resume`.
+- The user starts it without a topic and wants to choose from what the repository offers.
 </Use_When>
 
 <Do_Not_Use_When>
@@ -36,16 +37,27 @@ User input: $ARGUMENTS
 
 | Argument | Meaning |
 |---|---|
-| `<topic>` | The area to work on. Without one, use the topic of the conversation, or the whole repository. |
+| `<topic>` | The area to work on. Without one, the user chooses it in Step 0. |
 | `--all` | Search once and run every challenge that was found |
 | `--rounds N` | Run N rounds and search again when the queue is empty |
 | `--max-minutes M` | Start no new round after M minutes of round time (default 240) |
 | `--resume` | Continue the active loop |
-| `--yes` | The user already approved; skip the question in Step 1 |
+| `--yes` | The user already approved; ask nothing. Without a topic, use the topic of the conversation, or the whole repository |
 
-Without `--all` or `--rounds`, read the request: "전부" or "all" means `--all`, and a number means `--rounds`. When neither is stated, use `--rounds 3`.
+Without `--all` or `--rounds`, read the request: "전부" or "all" means `--all`, and a number means `--rounds`. When neither is stated and the user gave a topic, use `--rounds 3`.
 
 ## Process
+
+### Step 0 — Choose the topic and the challenges
+
+Do this step when the input names no topic. Skip it with `--resume` or `--yes`. A request without an area, such as "run it" or "try it", names no topic. Do item 1 of Step 1 first: an active loop comes before a new choice.
+
+1. **Topic.** Inspect the repository read-only for a few areas with evidence: recent or repeated fixes, shared state, slow commands, and the area that the conversation is about. Print each area with its evidence in one line. Then ask with AskUserQuestion: one option for each of the three strongest areas, and one for the whole repository. The user can also type a topic. Say that the choice starts one search agent.
+2. **Search.** Do item 2 of Step 1 and the search of Step 2 for that topic, with at most 8 challenges. Start no loop yet, and do not add to a queue. When the search finds nothing, say so and ask for another topic once.
+3. **Challenges.** Print a numbered table of everything found: the challenge in the user's words, the mode and goal, and the evidence. Print the facts of item 3 in Step 1 below it, with the number of agents for one challenge and for all. Then ask with AskUserQuestion: "all N challenges" first, then the three strongest challenges by number. The user can type other numbers, such as `2,5`. Say above the question that the user can type "cancel".
+4. **Start.** This answer is the approval, so skip the question in Step 1. Start the loop with `--all`, and add only the chosen challenges. The loop then runs exactly those and does not search again. Continue with Step 3.
+
+When the input has no topic but states a limit, as `--all` or `--rounds N` or in words such as "전부" or "10회", ask only for the topic. Then continue with Step 1 and keep that limit.
 
 ### Step 1 — Approve once
 
@@ -59,7 +71,7 @@ Without `--all` or `--rounds`, read the request: "전부" or "all" means `--all`
    ```
    Every round starts from the commit that `<ref>` names now. Keep the returned `loop` ID and pass `--id` to every later command.
 
-After this approval, ask nothing until the loop stops.
+After the approval, ask nothing until the loop stops.
 
 ### Step 2 — Fill the queue
 
@@ -144,6 +156,7 @@ what-if 루프를 마쳤습니다: <주제>
 | "I can do this round myself and save an agent." | Ten rounds do not fit in one context. The fresh agent keeps later rounds as careful as the first. |
 | "The queue is empty but two rounds are left, so I will add something small." | The count is a limit, not a quota. Let `next --searched` stop the loop. |
 | "This fix changes behavior, but nobody is here to ask." | Record the question and leave the defect `found`. The user decides at the end. |
+| "No topic was given, so I will pick one and use three rounds." | The user opened it without a topic to choose. Ask for the topic, then for one challenge or all of them. |
 | "The fix passed every check, so I can open the pull request." | The approval covers local commits. Push only after the user chooses. |
 | "The loop stopped early, so there is nothing to report." | Every stop needs the report: what ran, what it found, why it stopped, and what is open. |
 
