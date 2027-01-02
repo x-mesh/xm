@@ -663,8 +663,8 @@ describe('a verify command that is stopped', () => {
     } finally { removeFixture(cwd); }
   }, 15_000);
 
-  // A terminal sends Ctrl-C to each process of the foreground group, so the negative pid stands for it.
-  for (const [name, signal, target] of [['Ctrl-C', 'SIGINT', (pid) => -pid], ['SIGTERM to xm alone', 'SIGTERM', (pid) => pid], ['SIGHUP to xm alone', 'SIGHUP', (pid) => pid]]) {
+  // A terminal sends these keys as signals to each process of the foreground group, so the negative pid stands for it.
+  for (const [name, signal, target] of [['Ctrl-C', 'SIGINT', (pid) => -pid], ['Ctrl-\\', 'SIGQUIT', (pid) => -pid], ['SIGTERM to xm alone', 'SIGTERM', (pid) => pid], ['SIGHUP to xm alone', 'SIGHUP', (pid) => pid]]) {
     test(name + ' stops the command and ends xm with the signal', async () => {
       const cwd = setup(own(WORK, 60));
       try {

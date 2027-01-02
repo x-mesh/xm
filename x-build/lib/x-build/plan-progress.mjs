@@ -14,7 +14,7 @@ const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DEFAULT_COMMAND_TIMEOUT_MS = 120000;
 // After the time limit a command gets SIGTERM and this long to clean up before SIGKILL.
 const COMMAND_STOP_GRACE_MS = 1000;
-const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
 export const VERIFY_FAILED = 2;
 
 async function loadPlanNormalizer() {
