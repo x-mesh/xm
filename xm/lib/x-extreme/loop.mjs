@@ -337,12 +337,17 @@ async function finish(args, summarize) {
 function stop(args) {
   const flags = parseArgs(args, ['id', 'reason', 'json']);
   required(flags, ['reason']);
-  const loop = modifyJSON(loopFile(loadLoop(flags.id)), (stored) => {
+  const file = loopFile(loadLoop(flags.id));
+  modifyJSON(file, (stored) => {
     requireActive(stored);
     const open = running(stored);
     if (open) throw new Error(`round ${open.round} is open; finish it first, with --error if its agent did not complete`);
-    cleanUpRounds(stored);
     stored.stopped = { at: new Date().toISOString(), reason: flags.reason };
+    return stored;
+  });
+  // Stored first, so a worktree that git refuses to remove cannot keep the loop active.
+  const loop = modifyJSON(file, (stored) => {
+    cleanUpRounds(stored);
     return stored;
   });
   return { code: 0, result: { action: 'stop', ...summarizeLoop(loop) } };
