@@ -265,8 +265,9 @@ export function materializeReceipt(outboxDir, content, opts = {}) {
 
 /**
  * The inbox copy of `tossId` whose receipt counts: the first one closed, live
- * or archived. A reopened copy has no receipt, or a later one. Without any
- * receipt, the live copy wins.
+ * or archived. A reopened copy has no receipt, or a later one. Of two copies
+ * of one receipt, the delivered one counts. Without any receipt, the live copy
+ * wins.
  *
  * @returns {{ item: object, dir: string } | null}
  */
@@ -275,7 +276,8 @@ export function receiptHolder(inboxDir, tossId) {
     .filter((entry) => entry.id === tossId)
     .map((item) => ({ item, dir })));
   const closed = copies.filter(({ item }) => item.receipt)
-    .sort((a, b) => String(a.item.receipt.terminal_at).localeCompare(String(b.item.receipt.terminal_at)));
+    .sort((a, b) => String(a.item.receipt.terminal_at).localeCompare(String(b.item.receipt.terminal_at))
+      || (b.item.receipt.transport === 'delivered') - (a.item.receipt.transport === 'delivered'));
   return closed[0] ?? copies[0] ?? null;
 }
 

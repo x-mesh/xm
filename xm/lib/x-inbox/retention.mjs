@@ -209,12 +209,10 @@ export function archivedDuplicates(ledgerDir) {
     .map((item) => ({ item, archived: archive.get(item.id) }));
 }
 
-/** Remove the live copy of each `archivedDuplicates()` entry. The archived copies and all receipts stay. */
-export function removeArchivedDuplicates(ledgerDir, opts = {}) {
+/** Remove the live copy of these items. The archived copies and all receipts stay. */
+export function removeLiveCopies(ledgerDir, ids, opts = {}) {
   const dir = assertOwnedLedgerDir(ledgerDir, opts.cwd ?? process.cwd());
-  const duplicates = archivedDuplicates(dir);
-  for (const { item } of duplicates) rmSync(join(dir, `${item.id}.json`), { force: true });
-  return duplicates;
+  for (const id of ids) rmSync(join(dir, `${id}.json`), { force: true });
 }
 
 /**
@@ -228,7 +226,8 @@ export function removeArchivedDuplicates(ledgerDir, opts = {}) {
  * one place, and a parallel sweep that loses the rename cannot write its
  * older snapshot over a receipt delivery recorded in the archive meanwhile.
  * A reopened copy stays live, because the move would replace the first report
- * and its receipt with the second life of it.
+ * and its receipt with the second life of it. An older copy of the same
+ * receipt is removed, because the move would undo its recorded delivery.
  *
  * @param {string} ledgerDir - e.g. `.xm/inbox` (absolute or cwd-relative)
  * @param {object} [opts]
@@ -250,8 +249,13 @@ export function archiveExpired(ledgerDir, opts = {}) {
   const archived = new Map(readArchive(ledgerDir).map((item) => [item.id, item]));
   const archivedIds = [];
   for (const item of archive) {
-    if (isReopened(item, archived.get(item.id))) {
+    const earlier = archived.get(item.id);
+    if (isReopened(item, earlier)) {
       keep.push(item);
+      continue;
+    }
+    if (earlier?.receipt?.transport === 'delivered' && item.receipt.transport !== 'delivered') {
+      removeLiveCopies(ledgerDir, [item.id], { cwd });
       continue;
     }
     if (moveLedgerItem(ledgerDir, archiveDirFor(ledgerDir), item.id, { cwd })) archivedIds.push(item.id);
