@@ -71,9 +71,10 @@
  * unconditionally on every invocation, no debouncing required.
  */
 
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { readLedger, moveLedgerItem } from './ledger.mjs';
+import { readLedger, moveLedgerItem, assertOwnedLedgerDir } from './ledger.mjs';
 
 /** Default retention window in days. Exposed as a named export (not just a
  * magic number below) so a future config layer (`xm config`) can override it
@@ -174,6 +175,46 @@ export function readArchive(ledgerDir) {
   return readLedger(archiveDirFor(ledgerDir));
 }
 
+/** How a terminal item was closed, here or on another machine; null while it is open. */
+export function closedState(item) {
+  if (TERMINAL_STATUSES.includes(item?.status)) return item.status;
+  return isTerminal(item) ? item.remote_state.state : null;
+}
+
+/** One sentence that says how and when the archived item `id` was closed; null when it is not archived. */
+export function describeArchived(ledgerDir, id) {
+  const item = readArchive(ledgerDir).find((entry) => entry.id === id);
+  return item ? `${id} was already ${closedState(item) ?? 'closed'} (${terminalSince(item)}) and archived` : null;
+}
+
+/**
+ * True when `item` is a second life of the archived report. A live copy that
+ * carries the same receipt was restored, or written while a sweep moved the
+ * item; the next sweep merges it.
+ */
+export function isReopened(item, archived) {
+  return Boolean(archived) && !(item.receipt && item.receipt.id === archived.receipt?.id);
+}
+
+/**
+ * Live items that reopened an archived report, as xm 2.61.0 and older did. A
+ * second transition of such a copy contradicts the first receipt.
+ *
+ * @returns {Array<{ item: object, archived: object }>}
+ */
+export function archivedDuplicates(ledgerDir) {
+  const archive = new Map(readArchive(ledgerDir).map((item) => [item.id, item]));
+  return readLedger(ledgerDir)
+    .filter((item) => isReopened(item, archive.get(item.id)))
+    .map((item) => ({ item, archived: archive.get(item.id) }));
+}
+
+/** Remove the live copy of these items. The archived copies and all receipts stay. */
+export function removeLiveCopies(ledgerDir, ids, opts = {}) {
+  const dir = assertOwnedLedgerDir(ledgerDir, opts.cwd ?? process.cwd());
+  for (const id of ids) rmSync(join(dir, `${id}.json`), { force: true });
+}
+
 /**
  * Opportunistic sweep: read `ledgerDir`, move every archivable item into
  * `archiveDirFor(ledgerDir)`, and return the surviving (kept) items so the
@@ -184,6 +225,9 @@ export function readArchive(ledgerDir) {
  * Each item is moved by one rename: a crash mid-sweep leaves it in exactly
  * one place, and a parallel sweep that loses the rename cannot write its
  * older snapshot over a receipt delivery recorded in the archive meanwhile.
+ * A reopened copy stays live, because the move would replace the first report
+ * and its receipt with the second life of it. An older copy of the same
+ * receipt is removed, because the move would undo its recorded delivery.
  *
  * @param {string} ledgerDir - e.g. `.xm/inbox` (absolute or cwd-relative)
  * @param {object} [opts]
@@ -202,8 +246,18 @@ export function archiveExpired(ledgerDir, opts = {}) {
   const { keep, archive } = partitionForArchive(items, now, retentionDays);
   if (archive.length === 0) return { archivedIds: [], keptItems: keep };
 
+  const archived = new Map(readArchive(ledgerDir).map((item) => [item.id, item]));
   const archivedIds = [];
   for (const item of archive) {
+    const earlier = archived.get(item.id);
+    if (isReopened(item, earlier)) {
+      keep.push(item);
+      continue;
+    }
+    if (earlier?.receipt?.transport === 'delivered' && item.receipt.transport !== 'delivered') {
+      removeLiveCopies(ledgerDir, [item.id], { cwd });
+      continue;
+    }
     if (moveLedgerItem(ledgerDir, archiveDirFor(ledgerDir), item.id, { cwd })) archivedIds.push(item.id);
   }
   return { archivedIds, keptItems: keep };

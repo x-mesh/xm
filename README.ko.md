@@ -1524,6 +1524,7 @@ xm inbox list                    # 미해결 항목부터 표시
 xm inbox take <id>               # 작업 시작
 xm inbox resolve <id> --summary "..." --verification "..."   # 둘 다 필수
 xm inbox drop <id> --summary "..."   # 조치 불필요 — 이유를 남김
+xm inbox dedupe                  # 보관된 항목이 되살아난 사본 표시, --yes로 삭제
 xm inbox receipt status <id>     # 보낸 쪽이 실제로 수신했는지 확인
 ```
 
