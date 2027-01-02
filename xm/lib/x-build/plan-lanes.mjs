@@ -271,12 +271,33 @@ function updateLane(session, task, record, json) {
   const head = gitHead(session.root);
   if (isAncestor(lane.path, head, 'HEAD')) return;
   commitLane(session, task, lane, again);
-  const merged = git(lane.path, ['merge', '--no-ff', '-m', 'chore(lane): update from the root (' + task.id + ')', head]);
+  const clean = !changedPaths(lane.path, { untracked: true }).length;
+  // rerere.autoUpdate would stage a remembered resolution, and the conflict would look resolved.
+  const merged = git(lane.path, ['-c', 'rerere.autoUpdate=false', 'merge', '--no-ff', '-m', 'chore(lane): update from the root (' + task.id + ')', head]);
   if (!merged.error && merged.status === 0) return;
   const detail = String(merged.stdout || merged.stderr || merged.error?.message || '').trim();
   if (!hasMergeHead(lane.path)) fail('merging the root into lane ' + lane.path + ' failed: ' + detail);
+  // MERGE_HEAD alone is no conflict: a hook or a signing program that rejects the merge commit
+  // leaves it too. Only a conflict leaves unmerged files.
+  if (!gitOut(lane.path, ['ls-files', '--unmerged']).trim()) return rejectedUpdate(lane, merged, clean, again);
   gitOut(lane.path, ['merge', '--abort']);
   return reportConflict(session, task, record, detail, json);
+}
+
+function rejectedUpdate(lane, merged, clean, again) {
+  const reason = [merged.stdout, merged.stderr, merged.error?.message].map((text) => String(text || '').trim()).filter(Boolean).join('\n');
+  const failed = 'merging the root into lane ' + lane.path + ' has no conflict, but git did not commit it: ' + reason;
+  const edited = gitOut(lane.path, ['diff', '--name-only', '-z']).split('\0').filter(Boolean);
+  const aborted = git(lane.path, ['merge', '--abort']);
+  let discarded = '';
+  if (aborted.error || aborted.status !== 0) {
+    if (!clean) fail(failed + '\n`git merge --abort` failed too, so the merge is still in progress in the lane: ' + String(aborted.stderr || aborted.error?.message || '').trim());
+    // `git merge --abort` refuses when a hook edited a merged file. The lane was clean before
+    // the merge, so the reset drops only what was written during it.
+    gitOut(lane.path, ['reset', '--hard', 'HEAD']);
+    discarded = '\nThe edits made during the merge were discarded: ' + edited.join(', ');
+  }
+  fail(failed + discarded + '\nThe merge was undone. Fix the cause, then run `' + again + '`');
 }
 
 export function verifyLane(session, task, record, json) {
