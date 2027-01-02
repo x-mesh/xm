@@ -5,7 +5,7 @@
  */
 import { describe, test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -244,6 +244,29 @@ describe('xm inbox sent and pending --session-hook', () => {
       writeFileSync(pinsPath, JSON.stringify([{ pins: [{ ...delivery, id: 'pin-later' }] }]));
       expect(JSON.parse(cli('remote-status', TOSS_ID, '--pins-file', pinsPath, '--json').stdout).recorded_pin_id).toBeUndefined();
       expect(read().mem_mesh.pin_id).toBe('pin-d');
+    });
+  });
+
+  // root ignores the directory mode, so the write would succeed.
+  test.skipIf(process.getuid?.() === 0)('remote-status still answers when the outbox cannot be written, and does not claim a record', () => {
+    withSender(({ home, sender }) => {
+      const outbox = join(sender, '.xm', 'outbox');
+      const pinsPath = join(home, 'pins.json');
+      const delivery = { id: 'pin-d', status: 'completed', tags: ['inbox', TOSS_ID], content: `${TOSS_ID} — t · memory mem-1` };
+      mkdirSync(outbox, { recursive: true });
+      writeFileSync(join(outbox, `${TOSS_ID}.json`), JSON.stringify(body({ status: 'delivered', mem_mesh: { memory_id: 'mem-1' } })));
+      writeFileSync(pinsPath, JSON.stringify([{ pins: [delivery] }]));
+      chmodSync(outbox, 0o555);
+      try {
+        const r = runCli(['remote-status', TOSS_ID, '--pins-file', pinsPath, '--json'], { home, cwd: sender });
+        expect(r.status).toBe(0);
+        const seen = JSON.parse(r.stdout);
+        expect(seen).toMatchObject({ delivered: true, state: 'delivered' });
+        expect(seen.recorded_pin_id).toBeUndefined();
+        expect(r.stderr).toContain('not recorded in the outbox');
+      } finally {
+        chmodSync(outbox, 0o755);
+      }
     });
   });
 

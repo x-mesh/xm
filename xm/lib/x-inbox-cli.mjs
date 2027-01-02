@@ -305,8 +305,16 @@ async function remoteStatusCmd(args) {
   const cwd = process.cwd();
   const sent = readLedger(outboxDirFor(cwd)).find((item) => item.id === tossId);
   const seenPinId = status.delivery_pins.find((pin) => pin.pin_id)?.pin_id;
-  const recordedPinId = sent && !sent.mem_mesh?.pin_id ? seenPinId : undefined;
-  if (recordedPinId) recordMemMesh(outboxDirFor(cwd), tossId, { pin_id: recordedPinId }, { cwd });
+  let recordedPinId;
+  if (sent && !sent.mem_mesh?.pin_id && seenPinId) {
+    try {
+      recordMemMesh(outboxDirFor(cwd), tossId, { pin_id: seenPinId }, { cwd });
+      recordedPinId = seenPinId;
+    } catch (err) {
+      // A read-only outbox must not hide the remote status that was asked for.
+      process.stderr.write(`xm inbox remote-status: delivery pin ${seenPinId} not recorded in the outbox: ${err.message}\n`);
+    }
+  }
   if (hasFlag(args, '--json')) {
     process.stdout.write(`${JSON.stringify({ ok: true, ...status, recorded_pin_id: recordedPinId }, null, 2)}\n`);
     return 0;
