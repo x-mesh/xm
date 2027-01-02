@@ -872,6 +872,119 @@ describe('xm build progress next', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  // The root changes the last line of src/a.txt and the lane its first line, so the update merges
+  // without a conflict.
+  function laneBehindRoot(ctx) {
+    const lines = Array.from({ length: 20 }, (_, i) => 'line ' + i);
+    const write = (dir, content) => writeFileSync(join(dir, 'src', 'a.txt'), content.join('\n') + '\n');
+    write(ctx.cwd, lines);
+    writeFileSync(join(ctx.cwd, 'z.txt'), 'z0\n');
+    git(ctx.cwd, 'add', 'src/a.txt', 'z.txt');
+    git(ctx.cwd, 'commit', '-qm', 'base a');
+    const lane = startLane(ctx, 'A');
+    write(lane, ['lane', ...lines.slice(1)]);
+    write(ctx.cwd, [...lines.slice(0, -1), 'root']);
+    writeFileSync(join(ctx.cwd, 'z.txt'), 'z1\n');
+    git(ctx.cwd, 'commit', '-qam', 'root moves');
+    return lane;
+  }
+
+  function addHook(ctx, name, body) {
+    const path = join(ctx.cwd, '.git', 'hooks', name);
+    mkdirSync(join(ctx.cwd, '.git', 'hooks'), { recursive: true });
+    writeFileSync(path, '#!/bin/sh\n' + body);
+    chmodSync(path, 0o755);
+    return path;
+  }
+
+  const inMerge = '[ -f "$(git rev-parse --git-path MERGE_HEAD)" ] || exit 0\n';
+  for (const [name, hook, body] of [
+    ['a pre-merge-commit hook', 'pre-merge-commit', ''],
+    ['a commit-msg hook', 'commit-msg', inMerge],
+  ]) {
+    test(name + ' that rejects the update of a lane is no conflict, and verify works when it passes', () => {
+      const ctx = setupDispatch(dispatchPlan());
+      try {
+        const lane = laneBehindRoot(ctx);
+        const path = addHook(ctx, hook, body + 'echo "lint failed" >&2\nexit 1\n');
+        const rejected = progress(ctx, 'verify', 'A');
+        expect(rejected.code).toBe(1);
+        expect(rejected.stdout).not.toContain('merge_conflict');
+        expect(rejected.stderr).toContain('lint failed');
+        expect(statuses(ctx).A).toBe('in_progress');
+        expect(hasMergeHead(lane)).toBe(false);
+        expect(git(lane, 'status', '--porcelain')).toBe('');
+        rmSync(path);
+        expect(json(progress(ctx, 'verify', 'A')).status).toBe('lane_verified');
+        expect(progress(ctx, 'merge', 'A').code).toBe(0);
+        expect(readFileSync(join(ctx.cwd, 'src', 'a.txt'), 'utf8')).toMatch(/^lane\n[\s\S]*\nroot\n$/);
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
+  for (const [name, body] of [['leaves unstaged', ''], ['stages', 'git add z.txt\n'], ['stages and then reverts in the working tree', 'git add z.txt\necho z1 > z.txt\n'], ['stages beside an unmerged entry of its own', 'git add z.txt\nh=$(git hash-object -w z.txt)\nprintf "0 $h\\tsrc/keep.txt\\n100644 $h 1\\tsrc/keep.txt\\n100644 $h 2\\tsrc/keep.txt\\n100644 $h 3\\tsrc/keep.txt\\n" | git update-index --index-info\n']]) {
+    test('an edit that a rejecting hook ' + name + ' stays in the lane until the named command drops it', () => {
+      const ctx = setupDispatch(dispatchPlan());
+      try {
+        const lane = laneBehindRoot(ctx);
+        const path = addHook(ctx, 'pre-merge-commit', 'echo formatted >> z.txt\n' + body + 'echo "lint failed" >&2\nexit 1\n');
+        const rejected = progress(ctx, 'verify', 'A');
+        expect(rejected.code).toBe(1);
+        expect(rejected.stderr).toContain('lint failed');
+        expect(rejected.stderr).toMatch(/would be lost: .*z\.txt/);
+        expect(hasMergeHead(lane)).toBe(true);
+        expect(git(lane, 'diff', 'HEAD', '--', 'z.txt') + git(lane, 'diff', '--cached', '--', 'z.txt')).toContain('+formatted');
+        rmSync(path);
+        const again = progress(ctx, 'verify', 'A');
+        expect(again.code).toBe(1);
+        const command = "git -C '" + lane + "' reset --hard HEAD";
+        for (const result of [rejected, again]) expect(result.stderr).toContain('`' + command + '`');
+        expect(again.stderr).toContain('a merge is in progress');
+        expect(spawnSync('/bin/sh', ['-c', command]).status).toBe(0);
+        expect(json(progress(ctx, 'verify', 'A')).status).toBe('lane_verified');
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
+  test('a rejected update is undone when the lane branch sets its own merge strategy', () => {
+    const ctx = setupDispatch(dispatchPlan());
+    try {
+      const lane = laneBehindRoot(ctx);
+      git(lane, 'config', 'branch.' + git(lane, 'branch', '--show-current') + '.mergeOptions', '-s ours');
+      addHook(ctx, 'pre-merge-commit', 'echo "lint failed" >&2\nexit 1\n');
+      const rejected = progress(ctx, 'verify', 'A');
+      expect(rejected.code).toBe(1);
+      expect(rejected.stderr).toContain('The merge was undone');
+      expect(hasMergeHead(lane)).toBe(false);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a conflict that rerere resolves in the index is still reported as merge_conflict', () => {
+    const ctx = setupDispatch(dispatchPlan());
+    try {
+      const a = startLane(ctx, 'A');
+      writeFileSync(join(ctx.cwd, 'src', 'a.txt'), 'root\n');
+      git(ctx.cwd, 'add', 'src/a.txt');
+      git(ctx.cwd, 'commit', '-qm', 'root a');
+      writeFileSync(join(a, 'src', 'a.txt'), 'lane\n');
+      git(a, 'add', 'src/a.txt');
+      git(a, 'commit', '-qm', 'lane a');
+      git(ctx.cwd, 'config', 'rerere.enabled', 'true');
+      git(ctx.cwd, 'config', 'rerere.autoUpdate', 'true');
+      const tip = git(a, 'rev-parse', 'HEAD');
+      const branch = git(ctx.cwd, 'rev-parse', '--abbrev-ref', 'HEAD');
+      spawnSync('git', ['merge', branch], { cwd: a });
+      writeFileSync(join(a, 'src', 'a.txt'), 'resolved\n');
+      git(a, 'add', 'src/a.txt');
+      git(a, 'commit', '-qm', 'resolve');
+      git(a, 'reset', '-q', '--hard', tip);
+      const conflict = progress(ctx, 'verify', 'A');
+      expect(conflict.code).toBe(2);
+      expect(json(conflict).status).toBe('merge_conflict');
+      expect(git(a, 'status', '--porcelain')).toBe('');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
   test('merge repeats the commands only when the root differs from what the lane was checked with', () => {
     const plan = dispatchPlan();
     const count = 'echo run >> "$RUNS"';
