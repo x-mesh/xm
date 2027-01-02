@@ -7,9 +7,12 @@
  *
  * Usage: node scripts/test-parallel.mjs [--jobs N] [--timeout MS] [--reporter=junit --reporter-outfile=FILE]
  * Any other argument, such as a test file or --watch, hands the whole command line to `bun test`.
+ *
+ * Tests get a TMPDIR of their own, which is removed when they end: many tests leave directories
+ * behind, and about 33,000 files from each run once used up the inodes of /tmp.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,10 +59,38 @@ const OPTIONS = { jobs: { type: 'string' }, timeout: { type: 'string', default: 
 const { values: options, positionals } = parseArgs({ options: OPTIONS, strict: false, allowPositionals: true });
 const isFullRun = !positionals.length && Object.keys(options).every((name) => name in OPTIONS)
   && (!options.reporter || (options.reporter === 'junit' && options['reporter-outfile']));
+
+// The name is short because tests put Unix sockets, whose paths are limited to about 100 bytes, below it.
+const temp = mkdtempSync(join(tmpdir(), 'xm-t-'));
+chmodSync(temp, 0o711); // some tests run a child as another user
+const children = new Set();
+let stopping = false;
+
+function removeTemp(path) {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch (error) {
+    // A process that outlives its test can still write here; that must not change the test result.
+    process.stderr.write(`⚠ could not remove ${path}: ${error.message}\n`);
+  }
+}
+
+process.on('exit', () => removeTemp(temp));
+for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+  process.on(signal, async () => {
+    stopping = true;
+    const closed = [...children].map((child) => new Promise((done) => child.on('close', done)));
+    for (const child of children) child.kill('SIGKILL');
+    await Promise.all(closed);
+    process.exit(code);
+  });
+}
+
 if (!isFullRun) {
-  const direct = spawnSync('bun', ['test', ...process.argv.slice(2)], { stdio: 'inherit' });
-  if (direct.error) throw direct.error;
-  process.exit(direct.status ?? 1);
+  const child = spawn('bun', ['test', ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, TMPDIR: temp } });
+  children.add(child);
+  const code = await new Promise((done, fail) => child.on('error', fail).on('close', done));
+  process.exit(code ?? 1);
 }
 const jobs = options.jobs === undefined ? availableParallelism() : Number(options.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error('--jobs must be a positive integer');
@@ -100,15 +131,21 @@ function discover() {
   return { files, parallel: groups.filter((group) => !group.quiet), quiet: groups.filter((group) => group.quiet) };
 }
 
-function runGroup(group, junitPath) {
+function runGroup(group, id) {
+  const junitPath = join(temp, `${id}.xml`);
+  const groupTemp = join(temp, String(id));
+  mkdirSync(groupTemp);
   return new Promise((resolve) => {
     const args = ['test', '--timeout', options.timeout, '--reporter=junit', `--reporter-outfile=${junitPath}`, ...(group.pattern ? ['--test-name-pattern', group.pattern] : []), ...group.files.map((file) => `./${file}`)];
-    const child = spawn('bun', args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('bun', args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: groupTemp } });
+    children.add(child);
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.stderr.on('data', (chunk) => { output += chunk; });
     child.on('error', (error) => resolve({ group, code: 1, output: `${output}${error.message}\n`, junit: '' }));
     child.on('close', (code) => {
+      children.delete(child);
+      removeTemp(groupTemp);
       let junit = '';
       try { junit = readFileSync(junitPath, 'utf8'); } catch (error) { output += `no junit report: ${error.message}\n`; }
       // bun fails a filtered run that selects nothing; for a shard that only means no name has this length.
@@ -133,28 +170,23 @@ function mergeShards(reports) {
 
 const started = performance.now();
 const { files, parallel, quiet } = discover();
-const temp = mkdtempSync(join(tmpdir(), 'xm-test-parallel-'));
 const results = [];
 let reportId = 0;
 
 async function runAll(groups, limit) {
   const queue = [...groups];
   await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
-    while (queue.length) {
+    while (queue.length && !stopping) {
       const group = queue.shift();
-      const result = await runGroup(group, join(temp, `${reportId++}.xml`));
+      const result = await runGroup(group, reportId++);
       results.push(result);
       if (result.code !== 0) process.stdout.write(`\n${group.files.join(' ')} (exit ${result.code})\n${result.output}`);
     }
   }));
 }
 
-try {
-  await runAll(parallel, jobs);
-  await runAll(quiet, 1);
-} finally {
-  rmSync(temp, { recursive: true, force: true });
-}
+await runAll(parallel, jobs);
+await runAll(quiet, 1);
 
 const reports = Map.groupBy(results, ({ group }) => group.files.join(' '));
 const suites = [...reports].map(([name, shards]) => ({ name, cases: mergeShards(shards.map(({ junit }) => junit)) }));
