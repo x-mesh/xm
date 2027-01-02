@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { modifyJSON, readJSON, writeMD, exitFail } from './cli-io.mjs';
 import { cmdMerge, isLaneTask, startLane, verifyLane, waitForMerge } from './plan-lanes.mjs';
 import { schedule, unmet } from './plan-schedule.mjs';
-import { killProcessGroup } from './process-group.mjs';
+import { killProcessGroup, processGroupRuns } from './process-group.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DEFAULT_COMMAND_TIMEOUT_MS = 120000;
 // After the time limit a command gets SIGTERM and this long to clean up before SIGKILL.
 const COMMAND_STOP_GRACE_MS = 1000;
+const GROUP_POLL_MS = 20;
 const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
 export const VERIFY_FAILED = 2;
 
@@ -251,7 +252,7 @@ function commandTimeoutMs(plan) {
 // passes the signal on and then ends by it.
 export function runCommand(session, command, cwd = session.root) {
   return new Promise((done) => {
-    let child = null, error = null, timer = null;
+    let child = null, error = null, timer = null, graceEnds = 0;
     const release = () => {
       clearTimeout(timer);
       for (const signal of INTERRUPT_SIGNALS) process.removeListener(signal, interrupt);
@@ -263,6 +264,7 @@ export function runCommand(session, command, cwd = session.root) {
     };
     const expire = () => {
       error = Object.assign(new Error('the command reached its time limit'), { code: 'ETIMEDOUT' });
+      graceEnds = Date.now() + COMMAND_STOP_GRACE_MS;
       killProcessGroup(child, 'SIGTERM');
       timer = setTimeout(() => killProcessGroup(child), COMMAND_STOP_GRACE_MS);
     };
@@ -271,9 +273,15 @@ export function runCommand(session, command, cwd = session.root) {
     timer = setTimeout(expire, commandTimeoutMs(session.plan));
     child.once('error', (spawnError) => { release(); done({ status: null, signal: null, error: spawnError }); });
     child.once('exit', (status, signal) => {
-      release();
-      if (error) killProcessGroup(child);
-      done({ status, signal, error });
+      clearTimeout(timer);
+      // The shell can end before the processes it started, which still have the rest of the grace period.
+      const settle = () => {
+        if (error && Date.now() < graceEnds && processGroupRuns(child)) { timer = setTimeout(settle, GROUP_POLL_MS); return; }
+        release();
+        if (error) killProcessGroup(child);
+        done({ status, signal, error });
+      };
+      settle();
     });
   });
 }

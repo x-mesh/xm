@@ -663,6 +663,15 @@ describe('a verify command that is stopped', () => {
     } finally { removeFixture(cwd); }
   }, 15_000);
 
+  test('a child gets the time to clean up when the shell of the command ends first', () => {
+    const script = "process.on('SIGTERM', () => setTimeout(() => { require('fs').writeFileSync('cleaned', ''); process.exit(7); }, 300)); setTimeout(() => {}, 10000)";
+    const cwd = setup(own('node -e "' + script + '"; true', 1));
+    try {
+      expect(verifyA(cwd).code).toBe(2);
+      expect(existsSync(join(cwd, 'cleaned'))).toBe(true);
+    } finally { removeFixture(cwd); }
+  }, 15_000);
+
   // A terminal sends these keys as signals to each process of the foreground group, so the negative pid stands for it.
   for (const [name, signal, target] of [['Ctrl-C', 'SIGINT', (pid) => -pid], ['Ctrl-\\', 'SIGQUIT', (pid) => -pid], ['SIGTERM to xm alone', 'SIGTERM', (pid) => pid], ['SIGHUP to xm alone', 'SIGHUP', (pid) => pid]]) {
     test(name + ' stops the command and ends xm with the signal', async () => {
