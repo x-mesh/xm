@@ -56,7 +56,7 @@ import {
   pinInventory, INVENTORY_ACTIONS,
 } from './x-inbox/inbox.mjs';
 import { recordMemMesh, LedgerItemNotFoundError, readLedger } from './x-inbox/ledger.mjs';
-import { archiveExpired } from './x-inbox/retention.mjs';
+import { archiveExpired, readArchive } from './x-inbox/retention.mjs';
 import {
   buildReceiptPayload, materializeReceipt,
   recordReceiptTransport, receiptStatus, transitionWithReceipt, ReceiptError,
@@ -524,7 +524,8 @@ async function receiptCmd(args) {
       // Same two calls the original terminal transition emitted: a retry
       // re-sends the receipt, and the delivery pin is still open if the
       // first attempt died before completing it.
-      const item = readLedger(inboxDirFor(cwd)).find((entry) => entry.id === id);
+      const inboxDir = inboxDirFor(cwd);
+      const item = [...readLedger(inboxDir), ...readArchive(inboxDir)].find((entry) => entry.id === id);
       const calls = item && (item.status === 'resolved' || item.status === 'dismissed')
         ? terminalCalls(item, receipt)
         : buildReceiptPayload(receipt, { pinId: item?.mem_mesh?.pin_id });
