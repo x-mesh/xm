@@ -1522,6 +1522,27 @@ describe('xm build progress lanes: the root changes its branch', () => {
     } finally { cleanup(ctx); }
   }, TIMEOUT);
 
+  test('next names the done tasks whose work is not in the branch, and still says that the plan is done', () => {
+    const plan = dispatchPlan();
+    plan.tasks = plan.tasks.filter((task) => ['A', 'B'].includes(task.id));
+    plan.steps = [['A', 'B']];
+    const ctx = setupDispatch(plan);
+    try {
+      laneMerged(ctx, 'B', startLane(ctx, 'B'), 'b\n');
+      elsewhere(ctx, () => {
+        laneMerged(ctx, 'A', startLane(ctx, 'A'), 'a\n');
+        expect(next(ctx)).toEqual({ plan_id: RUN, start: [], running: [], done: true });
+      });
+      expect(next(ctx)).toEqual({ plan_id: RUN, start: [], running: [], done: true, missing_work: ['A'] });
+      const text = cli(ctx, ['progress', 'next', '--plan', RUN]);
+      expect(text.code).toBe(0);
+      expect(text.stdout).toContain('Every task is verified.');
+      expect(text.stderr).toContain('Warning: the work of A is recorded as done but is not in the repository root');
+      git(ctx.cwd, 'merge', '-q', '--ff-only', 'other');
+      expect(next(ctx).missing_work).toBeUndefined();
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
   test('a lane does not start without the committed work of the root task it depends on', () => {
     const ctx = setup();
     try {
