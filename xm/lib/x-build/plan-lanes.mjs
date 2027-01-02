@@ -61,29 +61,22 @@ function parseEnvelope(result) {
 }
 
 // git-kit is resolved as batch.mjs does: X_BUILD_GK_ARGV (a JSON argv) or `git-kit`.
-function gk(cwd, args) {
+function gk(cwd, args, env = {}) {
   let command;
   try { command = process.env.X_BUILD_GK_ARGV ? JSON.parse(process.env.X_BUILD_GK_ARGV) : ['git-kit']; } catch (error) { return fail('X_BUILD_GK_ARGV is not valid JSON: ' + error.message); }
   if (!Array.isArray(command) || !command.length || !command.every((item) => typeof item === 'string')) fail('X_BUILD_GK_ARGV must be a non-empty JSON string array');
-  const result = spawnSync(command[0], [...command.slice(1), ...args], { cwd, encoding: 'utf8', env: { ...process.env, GK_AGENT: '1' } });
+  const result = spawnSync(command[0], [...command.slice(1), ...args], { cwd, encoding: 'utf8', env: { ...process.env, GK_AGENT: '1', ...env } });
   const envelope = result.error ? null : parseEnvelope(result);
   const message = result.error?.message || envelope?.error?.message
     || (envelope ? 'state ' + envelope.state : 'no agent envelope: ' + String(result.stderr || result.stdout || '').trim().slice(-300));
   return { ok: envelope?.state === 'ok', envelope, message, status: result.status };
 }
 
-// Paths with uncommitted changes. -z keeps paths unquoted and lists both sides of a rename;
-// --untracked-files=all names each new file instead of its directory.
+// Paths with uncommitted changes. -z keeps paths unquoted; --no-renames lists a rename as a
+// deletion and a new file; --untracked-files=all names each new file instead of its directory.
 function changedPaths(cwd, { untracked }) {
-  const entries = gitOut(cwd, ['status', '--porcelain=v1', '-z', untracked ? '--untracked-files=all' : '--untracked-files=no']).split('\0');
-  const paths = [];
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    if (!entry) continue;
-    paths.push(entry.slice(3));
-    if (entry[0] === 'R' || entry[0] === 'C') paths.push(entries[++i]);
-  }
-  return [...new Set(paths)];
+  const entries = gitOut(cwd, ['status', '--porcelain=v1', '-z', '--no-renames', untracked ? '--untracked-files=all' : '--untracked-files=no']).split('\0');
+  return [...new Set(entries.filter(Boolean).map((entry) => entry.slice(3)))];
 }
 
 function rootTrackedChanges(root) {
@@ -227,7 +220,7 @@ function ownChanges(session, task, lane, again) {
   const uncommitted = changedPaths(path, { untracked: true });
   const laneTip = gitOut(path, ['rev-parse', 'HEAD']).trim();
   const mergeBase = gitOut(root, ['merge-base', gitHead(root), laneTip]).trim();
-  const committed = gitOut(root, ['diff', '--name-only', '-z', mergeBase, laneTip]).split('\0').filter(Boolean);
+  const committed = gitOut(root, ['diff', '--name-only', '--no-renames', '-z', mergeBase, laneTip]).split('\0').filter(Boolean);
   const outside = [...new Set([...uncommitted, ...committed])].filter((file) => !task.expected_files.includes(file));
   if (outside.length) fail('the lane of ' + task.id + ' changes files outside its expected_files: ' + outside.join(', ') + '; restore them in ' + path + ' (a committed change needs a commit that reverts it), then run `' + again + '`');
   return uncommitted;
@@ -264,11 +257,17 @@ function laneTree(path) {
   }
 }
 
+// git-kit commit refuses the old name of a rename that git status detects. This is the variable
+// that `git -c` sets, and its last entry wins over every other git setting, inherited ones included.
+function withoutRenames() {
+  return { GIT_CONFIG_PARAMETERS: [process.env.GIT_CONFIG_PARAMETERS, "'status.renames=false'"].filter(Boolean).join(' ') };
+}
+
 function commitLane(session, task, lane, again) {
   const { path } = lane;
   const uncommitted = ownChanges(session, task, lane, again);
   if (!uncommitted.length) return;
-  const made = gk(path, ['commit', '-m', laneCommitMessage(task), '--', ...uncommitted]);
+  const made = gk(path, ['commit', '-m', laneCommitMessage(task), '--', ...uncommitted], withoutRenames());
   if (!made.ok) fail('`git-kit commit` in lane ' + path + ' failed: ' + made.message);
 }
 
