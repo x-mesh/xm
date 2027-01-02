@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1798813247573,
+  "generatedAt": 1798852323935,
   "version": 3,
   "skills": [
     {
@@ -334,8 +334,8 @@
     },
     {
       "plugin": "what-if",
-      "sha256": "919da318b1a3f78920fb27e6610f5a32d393779db7e30f6c2eb9e49992af316d",
-      "bytes": 5573,
+      "sha256": "7c7fffd340105f4adc7b9b41ac9a1c0464bc5f7f4568c359e5fdbe1eba5b7bb8",
+      "bytes": 9264,
       "referencesSha256": "5426e2439644bed8ace35a3737e450e22ba7ab0fd46205f73a4fcda6d70cd365",
       "referenceFiles": 3,
       "referenceBytes": 18163,
