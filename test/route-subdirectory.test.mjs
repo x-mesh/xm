@@ -66,6 +66,27 @@ describe('route run started in a subdirectory', () => {
     expect(verify(id)).toMatchObject({ passed: true, unexpected_files: [] });
   });
 
+  // Runs in Node.js, which ships the CLI: Bun reads a backslash in a path as a separator.
+  test.skipIf(process.platform === 'win32')('accepts a declared file whose name contains a backslash', () => {
+    const script = `
+      import { readdirSync, writeFileSync } from 'node:fs';
+      import { spawnSync } from 'node:child_process';
+      import * as route from ${JSON.stringify(new URL('../x-build/lib/x-build/adaptive-routing.mjs', import.meta.url).href)};
+      const file = 'src/a\\\\v.mjs';
+      writeFileSync(file, 'v1');
+      for (const args of [['add', '-A'], ['-c', 'user.email=p@example.com', '-c', 'user.name=p', 'commit', '-qm', 'name']]) spawnSync('git', args);
+      const decision = route.decideAdaptiveRoute({ task_class: 'subdir-run', scope: 'bounded', independent: true, file_count: 2, risk: 'low', failure_modes: 2, gates: ['test', 'boundary'] });
+      route.recordAdaptiveDecision(decision);
+      route.startAdaptiveRun({ decision_id: decision.decision_id, expected_files: [file], gate_commands: ['test=true', 'boundary=true'] });
+      writeFileSync(file, 'v2');
+      const { passed, expected_files } = route.verifyAdaptiveRun({ decision_id: decision.decision_id });
+      console.log(JSON.stringify({ names: readdirSync('src').sort(), passed, expected_files }));
+    `;
+    const result = Bun.spawnSync(['node', '--input-type=module', '-e', script], { cwd: pkg, env: process.env, stdout: 'pipe', stderr: 'pipe' });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({ names: ['a\\v.mjs', 'v.mjs'], passed: true, expected_files: ['src/a\\v.mjs'] });
+  });
+
   test('reports an undeclared change outside the subdirectory with its hash', () => {
     const { id } = start(pkg);
     for (const file of ['pkg/src/v.mjs', 'src/v.mjs', 'notes.txt']) writeFileSync(join(repo, file), 'changed\n');

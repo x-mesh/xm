@@ -107,7 +107,7 @@ function safeRelativeFile(cwd, file) {
   if (realRel === '..' || realRel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(realRel)) {
     throw new Error(`expected file resolves outside cwd: ${file}`);
   }
-  return rel.split('\\').join('/');
+  return process.platform === 'win32' ? rel.split('\\').join('/') : rel;
 }
 
 // xm keeps its runtime state in a .xm/ directory: the routing ledger, leases, receipts, plan
