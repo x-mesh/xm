@@ -4,7 +4,7 @@
  * from the run records there, so a round cannot end on the agent's own claim.
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -41,8 +41,48 @@ function loadLoop(id) {
 }
 
 const running = (loop) => loop.rounds.find((round) => !round.finished_at);
-const roundMinutes = (round) => (Date.parse(round.finished_at) - Date.parse(round.started_at)) / 60_000;
+const roundMinutes = (round) => ((round.worked_ms ?? 0) + Date.parse(round.finished_at) - Date.parse(round.started_at)) / 60_000;
 const queued = (loop) => loop.candidates.filter((candidate) => !loop.rounds.some((round) => round.candidate === candidate.id));
+
+/** Removes a worktree also when an interrupted git command left only a part of it. */
+function removeWorktree(main, worktree) {
+  spawnSync('git', ['worktree', 'remove', '--force', worktree], { cwd: main });
+  rmSync(worktree, { recursive: true, force: true });
+  git(['worktree', 'prune'], main);
+}
+
+/**
+ * The round is stored before its worktree exists, and closed before its worktree
+ * is removed. So after a crash the stored loop is ahead of git, and these two
+ * steps repeat what is missing.
+ */
+function prepareRound(loop) {
+  const round = running(loop);
+  if (!round || round.ready) return;
+  removeWorktree(loop.main, round.worktree);
+  git(['worktree', 'add', '--quiet', '-B', round.branch, round.worktree, round.base_commit], loop.main);
+  round.ready = true;
+}
+
+function cleanUpRounds(loop) {
+  for (const round of loop.rounds) {
+    if (!round.cleanup) continue;
+    removeWorktree(loop.main, round.cleanup.worktree);
+    const { drop_branch: branch } = round.cleanup;
+    if (branch && git(['branch', '--list', branch], loop.main).trim()) git(['branch', '-D', branch], loop.main);
+    delete round.cleanup;
+  }
+}
+
+/** When the round last left a trace in its worktree, because nothing records when its agent stopped. */
+function lastActivity(round) {
+  if (!existsSync(round.worktree)) return Date.parse(round.started_at);
+  const records = join(round.worktree, '.xm', 'extreme');
+  const files = git(['ls-files', '-z', '--modified', '--others', '--exclude-standard'], round.worktree).split('\0').filter(Boolean).map((name) => join(round.worktree, name));
+  if (existsSync(records)) files.push(...readdirSync(records).map((name) => join(records, name)));
+  const times = files.map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+  return Math.max(Date.parse(round.started_at), Number(git(['log', '-1', '--format=%ct'], round.worktree)) * 1000, ...times);
+}
 
 /** How many of the last rounds match. */
 function streak(rounds, matches) {
@@ -72,7 +112,7 @@ export function summarizeLoop(loop) {
     limit: loop.limit ?? 'all',
     minutes: Math.round(loop.rounds.filter((round) => round.finished_at).reduce((sum, round) => sum + roundMinutes(round), 0)),
     outcomes,
-    rounds: loop.rounds.map(({ candidate, ...round }) => ({ ...describe(loop.candidates.find(({ id }) => id === candidate)), ...round, ...(round.finished_at ? { minutes: Math.round(roundMinutes(round)) } : {}) })),
+    rounds: loop.rounds.map(({ candidate, ready, cleanup, worked_ms, ...round }) => ({ ...describe(loop.candidates.find(({ id }) => id === candidate)), ...round, ...(round.finished_at ? { minutes: Math.round(roundMinutes(round)) } : {}) })),
     questions: loop.rounds.flatMap((round) => (round.questions ?? []).map((question) => ({ round: round.round, question }))),
     not_run: queued(loop).map(describe),
     records: loopDir(loop),
@@ -92,13 +132,13 @@ function start(args) {
     limit: flags.all ? null : positiveInteger(flags.rounds, undefined, 'rounds'),
     max_minutes: positiveInteger(flags['max-minutes'], DEFAULT_MINUTES, 'max-minutes'),
     dry_limit: positiveInteger(flags['dry-limit'], DEFAULT_DRY_LIMIT, 'dry-limit'),
-    base: flags.base ?? 'HEAD',
+    // Resolved once and in the calling checkout, so that all branches share the base that the user approved.
+    base_commit: git(['rev-parse', '--verify', '--end-of-options', `${flags.base ?? 'HEAD'}^{commit}`]).trim(),
     ...(flags.check ? { check: flags.check } : {}),
     timeout_ms: positiveInteger(flags['timeout-ms'], DEFAULT_TIMEOUT_MS, 'timeout-ms'),
     candidates: [],
     rounds: [],
   };
-  git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${loop.base}^{commit}`], main);
   if (spawnSync('git', ['check-ignore', '-q', loopFile(loop)], { cwd: main }).status !== 0) throw new Error('add .xm/ to .gitignore first; loop records must stay out of the commits');
   const open = readLoop(main);
   if (open && !open.stopped) throw new Error(`loop ${open.id} (${open.topic}) is still active; continue it with \`loop next\` or end it with \`loop stop\``);
@@ -136,12 +176,19 @@ function next(args) {
     return { action: 'run', loop: loop.id, round: round.round, of: loop.limit ?? loop.candidates.length, ...candidate, worktree: round.worktree, branch: round.branch, base_commit: round.base_commit };
   };
   let result;
-  const loop = modifyJSON(loopFile(loadLoop(flags.id)), (stored) => {
+  const file = loopFile(loadLoop(flags.id));
+  modifyJSON(file, (stored) => {
+    cleanUpRounds(stored);
+    return stored;
+  });
+  const decided = modifyJSON(file, (stored) => {
     const unfinished = running(stored);
     if (stored.stopped) return stored;
     if (unfinished) {
-      result = { ...describe(stored, unfinished), resumed: true, worktree_exists: existsSync(unfinished.worktree) };
-      unfinished.started_at = new Date().toISOString(); // the time limit must not count a pause between sessions
+      result = { ...describe(stored, unfinished), resumed: true };
+      // The time limit counts the work before an interruption, and not the pause after it.
+      unfinished.worked_ms = (unfinished.worked_ms ?? 0) + lastActivity(unfinished) - Date.parse(unfinished.started_at);
+      unfinished.started_at = new Date().toISOString();
       return stored;
     }
     const [candidate] = queued(stored);
@@ -157,37 +204,44 @@ function next(args) {
         round: number,
         candidate: candidate.id,
         started_at: new Date().toISOString(),
-        base_commit: git(['rev-parse', '--verify', '--end-of-options', `${stored.base}^{commit}`], stored.main).trim(),
+        base_commit: stored.base_commit,
         branch: `what-if-loop/${stored.id.slice(0, 14)}-${stored.id.slice(-4)}/${number}`,
         worktree: join(homedir(), '.xm', 'what-if-loop', stored.id, String(number)),
       };
-      git(['worktree', 'add', '--quiet', '-b', round.branch, round.worktree, round.base_commit], stored.main);
       stored.rounds.push(round);
       result = describe(stored, round);
     }
     return stored;
   });
-  return { code: 0, result: result ?? { action: 'stop', ...summarizeLoop(loop) } };
+  if (result?.action !== 'run') return { code: 0, result: result ?? { action: 'stop', ...summarizeLoop(decided) } };
+  modifyJSON(file, (stored) => {
+    prepareRound(stored);
+    return stored;
+  });
+  return { code: 0, result: { ...result, worktree_exists: existsSync(result.worktree) } };
 }
 
-export function judgeEvidence(run, head) {
+/** `isCurrent` tells whether a commit holds the final content of the branch, and `isAdded` whether the branch changed the paths. */
+export function judgeEvidence(run, { isCurrent, isAdded }) {
   const verdicts = (verdict) => run.claims.filter((claim) => claim.verdict === verdict);
   if (!run.claims.length) return { outcome: 'unsettled', detail: 'no claim was tested' };
   if (run.mode === 'bugs') {
-    const caught = new Set(verdicts('caught').map((claim) => claim.case)).size;
-    return { outcome: caught ? 'caught' : 'unsettled', detail: `${caught} of ${run.cases.length} past bugs caught` };
+    const current = verdicts('caught').filter((claim) => isCurrent(claim.commit));
+    const added = new Set(current.filter((claim) => isAdded(claim.evidence?.tests)).map((claim) => claim.case)).size;
+    if (current.length && !added) return { outcome: 'no_finding', detail: 'the existing tests already catch the past bugs' };
+    return { outcome: added ? 'caught' : 'unsettled', detail: `new tests catch ${added} of ${run.cases.length} past bugs on the final commit` };
   }
   if (run.mode === 'break') {
     const reproduced = verdicts('reproduced');
     if (!reproduced.length) return { outcome: 'no_finding', detail: `${run.claims.length} claims tested, none reproduced` };
-    const open = reproduced.filter(({ recheck }) => recheck?.verdict !== 'fixed' || recheck.commit !== head);
+    const open = reproduced.filter(({ recheck }) => recheck?.verdict !== 'fixed' || !isCurrent(recheck.commit));
     return { outcome: open.length ? 'found' : 'fixed', detail: `${reproduced.length} of ${run.claims.length} claims reproduced, ${reproduced.length - open.length} fixed on the final commit` };
   }
   const latest = [...new Map(run.claims.map((claim) => [claim.claim, claim])).values()];
   const broken = new Set(verdicts('counterexample').map(({ claim }) => claim));
-  const proved = latest.filter((claim) => claim.verdict === 'proved' && (!broken.has(claim.claim) || claim.commit === head));
+  const proved = latest.filter((claim) => claim.verdict === 'proved' && isCurrent(claim.commit));
   const open = latest.filter((claim) => broken.has(claim.claim) && !proved.includes(claim));
-  const detail = `${proved.length} of ${latest.length} invariants proved, ${broken.size} had a counterexample`;
+  const detail = `${proved.length} of ${latest.length} invariants proved on the final commit, ${broken.size} had a counterexample`;
   if (open.length) return { outcome: 'found', detail };
   if (broken.size) return { outcome: 'fixed', detail };
   return { outcome: proved.length === latest.length ? 'proved' : 'unsettled', detail };
@@ -203,12 +257,16 @@ function judgeMeasured(run, head, cwd, summarize) {
 }
 
 /** Reads the verdicts that `xm what-if` recorded in the round's worktree. */
-function judgeRound(worktree, head, summarize) {
+function judgeRound(worktree, head, base, summarize) {
+  const branch = {
+    isCurrent: (commit) => treeOf(commit, worktree) === treeOf(head, worktree),
+    isAdded: (paths) => git(['diff', '--name-only', base, head, '--', ...paths], worktree).trim() !== '',
+  };
   const dir = join(worktree, '.xm', 'extreme');
   const files = existsSync(dir) ? readdirSync(dir).filter((name) => /^\d{17}-[\w-]+\.json$/.test(name)).sort() : [];
   const runs = files.map((name) => {
     const run = JSON.parse(readFileSync(join(dir, name), 'utf8'));
-    return { id: run.id, mode: run.mode, ...(run.claims ? judgeEvidence(run, head) : judgeMeasured(run, head, worktree, summarize)) };
+    return { id: run.id, mode: run.mode, ...(run.claims ? judgeEvidence(run, branch) : judgeMeasured(run, head, worktree, summarize)) };
   });
   const outcome = OUTCOMES.find((name) => runs.some((run) => run.outcome === name)) ?? 'unsettled';
   return { outcome, runs };
@@ -233,7 +291,7 @@ async function finish(args, summarize) {
     if (!flags.error && current !== branch) throw new Error(`${worktree} is on ${current || 'a detached HEAD'}, not on ${branch}`);
     const head = git(['rev-parse', 'HEAD'], worktree).trim();
     const changed = treeOf(head, worktree) !== treeOf(base, worktree);
-    Object.assign(result, judgeRound(worktree, head, summarize));
+    Object.assign(result, judgeRound(worktree, head, base, summarize));
     if (flags.error) result.outcome = 'error';
     else if (changed && loop.check) {
       const checked = await runShell(loop.check, loop.timeout_ms, worktree);
@@ -245,11 +303,8 @@ async function finish(args, summarize) {
     const records = join(worktree, '.xm', 'extreme');
     if (existsSync(records)) cpSync(records, join(loopDir(loop), 'rounds', String(number)), { recursive: true });
     const keepWorktree = Boolean(flags.error && (dirty || current !== branch));
-    if (!keepWorktree) {
-      // --force: the check may have left files; the work itself was clean above.
-      git(['worktree', 'remove', '--force', worktree], loop.main);
-      if (!changed) git(['branch', '-D', branch], loop.main);
-    }
+    // The check may have left files in the worktree; the work itself was clean above.
+    if (!keepWorktree) result.cleanup = { worktree, ...(changed ? {} : { drop_branch: branch }) };
     Object.assign(result, { branch: changed || keepWorktree ? branch : null, worktree: keepWorktree ? worktree : null });
   } else {
     Object.assign(result, { outcome: 'error', worktree: null });
@@ -261,7 +316,12 @@ async function finish(args, summarize) {
     Object.assign(open, result);
     return latest;
   });
-  return { code: 0, result: { finished: true, loop: loop.id, ...stored.rounds.at(-1), stops_next: limitReached(stored) } };
+  modifyJSON(loopFile(loop), (latest) => {
+    cleanUpRounds(latest);
+    return latest;
+  });
+  const { ready, cleanup, worked_ms, ...closed } = stored.rounds.at(-1);
+  return { code: 0, result: { finished: true, loop: loop.id, ...closed, stops_next: limitReached(stored) } };
 }
 
 function stop(args) {

@@ -52,7 +52,12 @@ Without `--all` or `--rounds`, read the request: "전부" or "all" means `--all`
 1. Run `xm what-if loop status --json`. If a loop is active and the user did not ask to resume it, ask whether to resume or stop it. With `--resume`, go to Step 3. An open round can belong to another session that is still working: when the user did not ask to resume, never take it over.
 2. Choose the base: the branch that new work starts from in this repository, such as `origin/develop`. Fetch it first. Choose the check: the project's test command. Run the check once in a clean checkout of the base. If it fails there, every round with a fix would fail, so tell the user and ask for another check.
 3. Show one summary and ask once with AskUserQuestion: topic, round limit, time limit, check, and these facts. Each round starts one agent, one after another, and each search starts one more. Confirmed defects are fixed and committed to local branches. Nothing is pushed or merged. The run is unattended only if the permission mode allows the commands without prompts.
-4. `xm what-if loop start --topic "<topic>" --rounds N --base <ref> --check "<command>" --json`. Keep the returned `loop` ID and pass `--id` to every later command.
+4. Start the loop with the limit that the user approved. Pass `--all` or `--rounds N`, never both, and always pass the time limit:
+   ```bash
+   xm what-if loop start --topic "<topic>" --all --max-minutes <M> --base <ref> --check "<command>" --json
+   xm what-if loop start --topic "<topic>" --rounds <N> --max-minutes <M> --base <ref> --check "<command>" --json
+   ```
+   Every round starts from the commit that `<ref>` names now. Keep the returned `loop` ID and pass `--id` to every later command.
 
 After this approval, ask nothing until the loop stops.
 
@@ -77,7 +82,7 @@ Round prompt, with the real values filled in:
 > Work in {worktree} on branch {branch}, which starts at {base_commit}. Do not change any other checkout, and use temporary directories for state, home, and config. Install the project's dependencies there if they are missing.
 > Use the `xm:what-if` skill for this one challenge: {mode} {target}, goal {goal}. Evidence so far: {why}. If you cannot start the skill, read its SKILL.md and references with `cat`. Every claim or attempt must be recorded with `xm what-if` inside this worktree, because the round is judged only by those records. Finding nothing is a valid result.
 > Nobody can answer questions. Your permission covers local commits on this branch. Never push, merge, open a pull request, or touch another branch.
-> When `break` or `prove` confirms a defect, fix it: add a regression test that fails first, fix the cause, commit, and repeat the evidence on the final commit (`recheck` for `break`, the same `try` for `prove`). Do not fix it when the fix needs a decision from the user: a change of public behavior, a data format, a new dependency, deleted data, or a choice between valid behaviors. Write that decision as a question with your recommendation.
+> When `break` or `prove` confirms a defect, fix it: add a regression test that fails first, fix the cause, commit, and repeat the evidence on the final commit (`recheck` for `break`, the same `try` for `prove`). Evidence counts only on the final content of the branch, so for `bugs` and `prove` commit all tests and checkers first and run every `try` after that. Do not fix it when the fix needs a decision from the user: a change of public behavior, a data format, a new dependency, deleted data, or a choice between valid behaviors. Write that decision as a question with your recommendation.
 > Run the tests that relate to your change, not the whole suite. Leave no uncommitted change.
 > Answer in at most 10 lines: the result in one sentence, the numbers behind it, the cause at `file:line`, what you fixed, what you did not test, and the open questions.
 
@@ -121,7 +126,7 @@ what-if 루프를 마쳤습니다: <주제>
 | `found` | 결함 발견(미수정) | Confirmed, and not fixed on the final commit |
 | `fixed` | 결함 수정 | Confirmed, and gone on the final commit |
 | `improved` | 개선 | Measured gain with a passing audit |
-| `caught` | 테스트 추가 | Tests that fail on past bugs |
+| `caught` | 테스트 추가 | New tests that fail on past bugs |
 | `proved` | 규칙 확인 | Holds on the stated finite domain |
 | `no_finding`, `no_gain` | 성과 없음 | Tested, nothing confirmed or kept |
 | `unsettled` | 미확정 | Too little evidence for a verdict |

@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,10 +16,11 @@ const git = (cwd, ...args) => {
   if (result.status !== 0) throw new Error(result.stderr);
   return result.stdout.trim();
 };
-const cli = (cwd, ...args) => {
-  const result = spawnSync('node', [CLI, ...args, '--json'], { cwd, encoding: 'utf8', env: { ...process.env, HOME: root } });
+const cliWith = (env, cwd, ...args) => {
+  const result = spawnSync('node', [CLI, ...args, '--json'], { cwd, encoding: 'utf8', env: { ...process.env, HOME: root, ...env } });
   return { code: result.status, stderr: result.stderr, json: result.stdout ? JSON.parse(result.stdout) : null };
 };
+const cli = (...args) => cliWith({}, ...args);
 const loop = (...args) => cli(repo, 'loop', ...args);
 const commit = (cwd, files, message) => {
   for (const [name, text] of Object.entries(files)) writeFileSync(join(cwd, name), text);
@@ -35,6 +36,23 @@ const open = (target = 'app', mode = 'break') => {
 const reproduce = (cwd) => {
   expect(cli(cwd, 'open', '--mode', 'break', '--target', 'app').code).toBe(0);
   return cli(cwd, 'try', '--claim', 'app loses the value', '--stress', 'node app.js stress', '--control', 'node app.js', '--expect', 'LOST value', '--runs', '3');
+};
+
+/** Runs a loop command with a git that kills it just before or after the named git command. */
+const crash = (when, at, ...args) => {
+  const bin = join(root, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nif [ "$1 $2" = "${at}" ]; then ${when === 'after' ? `${real} "$@"; ` : ''}kill -9 $PPID; exit 1; fi\nexec ${real} "$@"\n`);
+  chmodSync(join(bin, 'git'), 0o755);
+  const result = spawnSync('node', [CLI, 'loop', ...args], { cwd: repo, env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` } });
+  expect(result.signal).toBe('SIGKILL');
+};
+const editState = (change) => {
+  const file = join(loop('status').json.records, 'loop.json');
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  change(state);
+  writeFileSync(file, JSON.stringify(state));
 };
 
 const BROKEN_APP = "const mark = 'LOST';\nif (process.argv[2]) { console.log(mark + ' value'); process.exit(1); }\n";
@@ -118,6 +136,70 @@ describe('rounds', () => {
     expect(finish(1, '--error', 'gone').json.outcome).toBe('error');
   });
 
+  test.each(['before', 'after'])('a crash %s the worktree is created does not block the round', (when) => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    add('app');
+    crash(when, 'worktree add', 'next');
+    const round = loop('next').json;
+    expect(round).toMatchObject({ action: 'run', round: 1, worktree_exists: true });
+    expect(git(round.worktree, 'branch', '--show-current')).toBe(round.branch);
+    expect(git(round.worktree, 'status', '--porcelain')).toBe('');
+    expect(finish(1).json.finished).toBe(true);
+  });
+
+  test.each([['before', 'worktree remove'], ['after', 'worktree remove'], ['before', 'branch -D']])('a crash %s `git %s` keeps the verdict of the round', (when, at) => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree, branch } = open();
+    reproduce(worktree);
+    crash(when, at, 'finish', '--round', '1', '--summary', 'done');
+    expect(loop('next').json.action).toBe('search');
+    expect(loop('status').json.rounds[0]).toMatchObject({ outcome: 'found', summary: 'done', branch: null });
+    expect(existsSync(worktree)).toBe(false);
+    expect(git(repo, 'branch', '--list', branch)).toBe('');
+  });
+
+  test('a measured gain that a later commit replaced is unsettled, and rejected attempts are no gain', () => {
+    loop('start', '--topic', 'app', '--rounds', '3');
+    const measured = (target) => {
+      const { worktree } = open(target, 'smaller');
+      cli(worktree, 'init', '--mode', 'smaller', '--target', 'app', '--goal', '50%', '--scope', 'app.js', '--check', 'true', '--protect', 'check.js');
+      return worktree;
+    };
+    let cwd = measured('one');
+    commit(cwd, { 'app.js': 'const mark = 1;\n' }, 'shrink');
+    cli(cwd, 'measure', '--note', 'shrink');
+    cli(cwd, 'audit', '--cmd', 'node app.js');
+    commit(cwd, { 'app.js': 'const mark = 2;\n' }, 'later change');
+    expect(finish(1).json.outcome).toBe('unsettled');
+    cwd = measured('two');
+    commit(cwd, { 'app.js': `${BROKEN_APP}const more = 1;\n` }, 'grow');
+    expect(cli(cwd, 'measure', '--note', 'grow').code).toBe(3);
+    commit(cwd, { 'app.js': BROKEN_APP }, 'revert');
+    expect(finish(2).json).toMatchObject({ outcome: 'no_gain', branch: null });
+  });
+
+  test('bugs: only a test that the branch added, and that still holds at its end, counts as caught', () => {
+    commit(repo, { 'app.js': 'process.exit(0);\n', 'old.js': "if (require('fs').readFileSync('app.js', 'utf8').includes('LOST')) { console.log('BUG ' + 1); process.exit(1); }\n" }, 'fix the app');
+    const fix = git(repo, 'rev-parse', 'HEAD');
+    loop('start', '--topic', 'app', '--rounds', '5');
+    const caught = (cwd, file) => {
+      cli(cwd, 'open', '--mode', 'bugs', '--target', 'app', '--case', fix);
+      expect(cli(cwd, 'try', '--case', fix, '--tests', file, '--cmd', `node ${file}`, '--expect', 'BUG 1').json.claim.verdict).toBe('caught');
+    };
+    const added = { 'new.js': readFileSync(join(repo, 'old.js'), 'utf8') };
+    caught(open('one', 'bugs').worktree, 'old.js');
+    expect(finish(1).json.outcome).toBe('no_finding');
+    let cwd = open('two', 'bugs').worktree;
+    commit(cwd, added, 'add a test');
+    caught(cwd, 'new.js');
+    expect(finish(2).json.outcome).toBe('caught');
+    cwd = open('three', 'bugs').worktree;
+    commit(cwd, added, 'add a test');
+    caught(cwd, 'new.js');
+    commit(cwd, { 'new.js': '' }, 'empty the test');
+    expect(finish(3).json.outcome).toBe('unsettled');
+  });
+
   test.each([['passed', 'improved', true], ['missing', 'unsettled', false]])('a measured gain with audit %s is %s', (_, outcome, audited) => {
     loop('start', '--topic', 'app', '--rounds', '2');
     const { worktree } = open('app', 'smaller');
@@ -130,6 +212,36 @@ describe('rounds', () => {
 });
 
 describe('the queue and the stop rules', () => {
+  test('every round starts from the commit that the calling checkout had at the start', () => {
+    const linked = join(root, 'linked');
+    git(repo, 'worktree', 'add', '-q', '-b', 'work', linked);
+    commit(linked, { 'linked.js': '' }, 'work');
+    const base = git(linked, 'rev-parse', 'HEAD');
+    cli(linked, 'loop', 'start', '--topic', 'app', '--rounds', '2');
+    add('one');
+    add('two');
+    expect(loop('next').json.base_commit).toBe(base);
+    finish(1);
+    commit(linked, { 'linked.js': 'moved' }, 'more work');
+    expect(cli(linked, 'loop', 'next').json.base_commit).toBe(base);
+  });
+
+  test('a resumed round keeps the time it worked before, without the pause', () => {
+    loop('start', '--topic', 'app', '--rounds', '5', '--max-minutes', '60');
+    const { worktree } = open();
+    const ago = (minutes) => new Date(Date.now() - minutes * 60_000);
+    writeFileSync(join(worktree, 'draft.js'), '');
+    utimesSync(join(worktree, 'draft.js'), ago(600), ago(600));
+    git(worktree, 'commit', '--amend', '-q', '--no-edit', '--date', ago(700).toISOString());
+    spawnSync('git', ['commit', '--amend', '-q', '--no-edit'], { cwd: worktree, env: { ...process.env, GIT_COMMITTER_DATE: ago(700).toISOString() } });
+    editState((state) => { state.rounds[0].started_at = ago(690).toISOString(); });
+    expect(loop('next').json.resumed).toBe(true);
+    loop('next');
+    rmSync(join(worktree, 'draft.js'));
+    expect(finish(1).json.stops_next).toContain('time limit');
+    expect(loop('status').json.minutes).toBe(90);
+  });
+
   test('start needs one limit, an ignored store, and no other active loop', () => {
     expect(loop('start', '--topic', 'app').code).toBe(2);
     expect(loop('start', '--topic', 'app', '--all', '--rounds', '2').code).toBe(2);
@@ -204,8 +316,10 @@ describe('the queue and the stop rules', () => {
 
 describe('judgeEvidence', () => {
   const claim = (verdict, commit = 'head', name = 'rule') => ({ claim: name, verdict, commit, case: name });
+  const branch = { isCurrent: (commit) => commit === 'head', isAdded: () => true };
   test.each([
-    ['prove', [claim('proved', 'old')], 'proved'],
+    ['prove', [claim('proved')], 'proved'],
+    ['prove', [claim('proved', 'old')], 'unsettled'],
     ['prove', [claim('proved'), claim('unproven', 'head', 'other')], 'unsettled'],
     ['prove', [claim('counterexample', 'old')], 'found'],
     ['prove', [claim('counterexample', 'old'), claim('proved')], 'fixed'],
@@ -214,7 +328,8 @@ describe('judgeEvidence', () => {
     ['break', [], 'unsettled'],
     ['bugs', [claim('caught'), claim('missed', 'head', 'other')], 'caught'],
     ['bugs', [claim('missed')], 'unsettled'],
+    ['bugs', [claim('caught', 'old')], 'unsettled'],
   ])('%s with %j is %s', (mode, claims, outcome) => {
-    expect(judgeEvidence({ mode, claims, cases: ['rule', 'other'] }, 'head').outcome).toBe(outcome);
+    expect(judgeEvidence({ mode, claims, cases: ['rule', 'other'] }, branch).outcome).toBe(outcome);
   });
 });
