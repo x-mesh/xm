@@ -1,6 +1,6 @@
 ---
 name: what-if
-description: Pursue measurable goals for existing code with recorded verdicts. Use for major speedups (100배 빠르게), code reduction (코드 절반으로), isolated stress testing, property tests for past bugs, or checking an invariant over a finite domain.
+description: Pursue measurable goals for existing code with recorded verdicts. Use for major speedups (100배 빠르게), code reduction (코드 절반으로), isolated stress testing, property tests for past bugs, checking an invariant over a finite domain, or finding hidden speedups (숨은 10배 찾기) and unwritten rules (숨은 규칙 찾기) in a repository.
 allowed-tools: Read(/${CLAUDE_SKILL_DIR}/**)
 ---
 
@@ -21,6 +21,7 @@ Read the arguments with the conversation. Requests to edit the skill or its CLI 
 | `prove <invariant>` | Verify or refute an invariant over a stated finite domain |
 
 - Infer the mode or target when the conversation supplies it. Ask one focused question for whichever information is still missing. For an unrecognized explicit mode, show the supported modes and ask which one the user meant.
+- A request to find hidden speedups or unwritten rules is a candidate search, not a mode. Follow [Find hidden candidates](#find-hidden-candidates) for each kind that the user asked for, and use the scope that the user named or the whole repository.
 - When invoked with no arguments and no goal in context, show a numbered menu of at least six distinct challenge ideas. Inspect the relevant worktree read-only for available signals such as test commands, recent fixes, shared state, and documented invariants. Give each option a mode and target, a bold goal, and the measurement or evidence that would settle it. Cover several modes when they fit. Add more options when they offer meaningfully different goals or targets. When repository evidence is thin, label adaptable prompts as examples and state what target they would need. If `xm what-if status --json` finds a run, show its mode, target, ID, and progress above the menu. Offer to resume it alongside the new challenges. Invite the user to choose by number or name. Keep discovery read-only until the user chooses.
 - For a status request, report the recorded state. When the user asks to continue, inspect the relevant worktree and run first. Use an explicit ID when supplied. If that ID is missing, report it as missing in that worktree. If the intended run is ambiguous, ask which one to continue.
 - Use solver to diagnose a known failure or regression, review for static feedback, mutate to evaluate tests against small source changes, or gate to wire an invariant into review.
@@ -32,6 +33,26 @@ When proposing challenges, prioritize these outcomes in the default menu. Includ
 - **Missing tests.** Name a specific behavior and the defect its current tests could miss. Use `bugs` for a historical fix, or `prove` for a finite invariant with a deliberately broken implementation. If the request is to assess the existing suite against source changes, route to mutate. Show which existing test misses the chosen defect and which added assertion catches it, when the task includes writing tests. Report line coverage as a lead, with execution evidence for the confirmed gap.
 
 Read [measured modes](references/measured.md) for `faster` or `smaller`, and [evidence modes](references/evidence.md) for `break`, `bugs`, or `prove`.
+
+## Find hidden candidates
+
+A candidate is a lead until a recorded run settles it. Use these searches for the default menu and for a direct request. Write nothing in the repository, and time only commands that you have read and that change no state.
+
+**Hidden speedups.** Look for work that people wait for and have stopped questioning.
+
+1. List the operations that run often or block someone: test, build, and check scripts, hooks, CI steps, and common CLI commands. Time the plausible ones, and use timings that CI logs or traces already hold for the ones that are unsafe or slow to run.
+2. Rank by time multiplied by frequency. Take the frequency from the trigger, such as every edit, push, or release, and say that it is an estimate unless you counted it. For the top ones, compare the time with the least work that the result needs. Look for a process started per item, the same input read or parsed again, work repeated for unchanged input, serial waits on independent items, and a full scan that answers a narrow question.
+3. Estimate the ceiling from the critical path: if the removable part is 80% of the time, removing it gives at most 5x. Offer a 10x candidate only when the removable part is at least 90%. Offer the others with their real ceiling. Say so when nothing reaches 10x. A prototype proves a gain that is reachable, not the ceiling: its language and runtime have their own startup cost, so report its result as "at least".
+4. Hand over as `faster <N>x <command>`, where N is the ceiling rounded down, or 100x when the ceiling is unknown. Add the measured time, the cause at `file:line`, the assumption behind the ceiling, and the behavior that must survive.
+
+**Unwritten rules.** Look for rules that the code depends on and that no test or type enforces.
+
+1. Collect leads from these places: a guard or a call order that most call sites repeat and a few omit, pairs that must stay equal (writer and reader, copied files, a list and its handler), comments that say "must", "never", or "keep in sync", and fixes that repaired the same kind of mistake more than once.
+2. State each lead as one sentence that an input or a state can violate. Cite at least two places that follow it, or one fix that restored it.
+3. Search for the test, type, or check that already enforces it. Drop the rule if one does. Then look for a place that breaks it now, and read that place before you call it a violation. Reproduce it in a temporary directory when that is cheap, and say which violations you only read. A repeated pattern can be a coincidence, so label a rule as inferred when no document or fix states the intent.
+4. Hand over by the evidence that can settle it: `prove` when a finite domain covers the rule, `break` when it can fail only under a condition such as concurrency or interruption, `bugs` when a past fix restored it. If none fits, propose the missing test instead of a mode. Two copies that must match usually need a test that compares them.
+
+Show at most five candidates for each search. Order speedups by total time saved, and rules by a current violation first. Check open pull requests for a fix that is already in progress. Name the searches that found nothing. Let the user choose before you start a run.
 
 ## Run and verify
 

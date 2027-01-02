@@ -843,10 +843,13 @@ xm next --json          # 후보, 출처, batch 명령을 JSON으로
 /xm:what-if break 설정 저장                    # 경쟁 상태, 느린 상대, 자원 고갈 재현
 /xm:what-if bugs src/parser                  # 과거 버그 수정을 속성 테스트로 변환
 /xm:what-if prove "모든 계획 순서는 의존 관계를 지킨다"
+/xm:what-if 숨은 10배 찾기                     # 실측 시간과 개선 상한이 붙은 후보
+/xm:what-if 숨은 규칙 찾기                     # 테스트가 강제하지 않는 규칙과 근거
 xm what-if status                            # 시도나 주장별 판정
 xm what-if recheck                           # 수정한 뒤 재현된 주장을 다시 실행
 ```
 
+- 숨은 10배와 숨은 규칙 찾기는 저장소를 읽고 안전한 명령의 시간만 잽니다. 후보를 고른 뒤에만 실행을 시작합니다.
 - `faster`와 `smaller`는 커밋을 하나씩 채점합니다. 점수가 좋아지고 검사도 통과한 시도만 남깁니다. 마지막에는 최적화할 때 쓰지 않은 별도 검사로 가장 좋은 커밋을 확인합니다. `--broken PATCH`를 주면 일부러 망가뜨린 버전에서 이 검사가 실패해야만 통과합니다.
 - `break`, `bugs`, `prove`는 주장을 하나씩 검증합니다. 증거가 부족한 주장은 미확인으로 남습니다. `proved`는 직접 정한 유한한 범위에서만 유효합니다.
 - 수정을 커밋한 뒤 `xm what-if recheck`를 실행하면 재현된 `break` 주장의 명령을 다시 실행하고, `fixed`, `still_failing`, `inconclusive` 중 하나로 기록합니다.

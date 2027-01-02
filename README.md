@@ -846,10 +846,13 @@ Use `/xm:what-if` without arguments to get at least six challenges to choose fro
 /xm:what-if break config saves               # reproduce races, slow peers, and exhausted resources
 /xm:what-if bugs src/parser                  # turn past bug fixes into property tests
 /xm:what-if prove "every plan order respects its dependencies"
+/xm:what-if find hidden 10x speedups         # candidates with a measured time and a ceiling
+/xm:what-if find unwritten rules             # rules that no test enforces, with evidence
 xm what-if status                            # attempts or claims with their verdicts
 xm what-if recheck                           # after a fix, run the reproduced claims again
 ```
 
+- The two `find` requests only read the repository and time safe commands. A candidate becomes a run only after you choose it.
 - `faster` and `smaller` score one commit at a time. An attempt stays only if the score improves and your check passes. A held-out check then audits the best commit. With `--broken PATCH`, the audit passes only if the check also fails on that deliberately broken version.
 - `break`, `bugs`, and `prove` test one claim at a time. A claim without enough evidence stays unconfirmed. `proved` covers only the finite domain that you state.
 - After you commit a fix, `xm what-if recheck` repeats the recorded commands of each reproduced `break` claim. It records `fixed`, `still_failing`, or `inconclusive`.
