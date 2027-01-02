@@ -243,11 +243,10 @@ function laneTree(path) {
   }
 }
 
-// git-kit commit refuses the old name of a rename that git status detects. The setting is added
-// after any that the caller already passes in the environment.
+// git-kit commit refuses the old name of a rename that git status detects. This is the variable
+// that `git -c` sets, and its last entry wins over every other git setting, inherited ones included.
 function withoutRenames() {
-  const count = Number(process.env.GIT_CONFIG_COUNT) || 0;
-  return { GIT_CONFIG_COUNT: String(count + 1), ['GIT_CONFIG_KEY_' + count]: 'status.renames', ['GIT_CONFIG_VALUE_' + count]: 'false' };
+  return { GIT_CONFIG_PARAMETERS: [process.env.GIT_CONFIG_PARAMETERS, "'status.renames=false'"].filter(Boolean).join(' ') };
 }
 
 function commitLane(session, task, lane, again) {

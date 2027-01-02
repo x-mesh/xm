@@ -350,6 +350,20 @@ describe('xm build progress lanes', () => {
     }, TIMEOUT);
   }
 
+  test('a staged rename merges when git -c status.renames=true started the command', () => {
+    const plan = envelope();
+    plan.tasks.find((task) => task.id === 'A').expected_files.push('README.md');
+    const ctx = setup(plan);
+    try {
+      finishP(ctx);
+      git(startLane(ctx, 'A'), 'mv', 'README.md', 'src/a.txt');
+      const inherited = { GIT_CONFIG_PARAMETERS: "'status.renames'='true'" };
+      expect(progress(ctx, 'verify', 'A', inherited).code).toBe(0);
+      const merged = progress(ctx, 'merge', 'A', inherited);
+      expect(merged.code, merged.stderr).toBe(0);
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
   test('a conflicting lane gives merge_conflict, restores the root, and recovers; the other lane still merges', () => {
     const ctx = setup();
     try {
