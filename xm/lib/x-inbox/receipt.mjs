@@ -8,7 +8,7 @@
 import { join } from 'node:path';
 import { mkdirSync, openSync, closeSync, unlinkSync, lstatSync } from 'node:fs';
 import { readLedger, writeLedger, writeLedgerIfAbsent, validateItem, assertOwnedLedgerDir } from './ledger.mjs';
-import { archiveDirFor, readArchive } from './retention.mjs';
+import { archiveDirFor, describeArchived, readArchive } from './retention.mjs';
 import { resolveMemMeshProjectId } from './target.mjs';
 
 export const RECEIPT_TAG = 'inbox-receipt';
@@ -190,7 +190,8 @@ export function transitionWithReceipt(inboxDir, tossId, requestedState, opts = {
   const cwd = opts.cwd ?? process.cwd();
   return withTerminalLock(inboxDir, tossId, cwd, () => {
     const current = readLedger(inboxDir).find((entry) => entry.id === tossId);
-    if (!current) throw new ReceiptError(`no inbox item for ${tossId}`);
+    const archived = describeArchived(inboxDir, tossId);
+    if (!current) throw new ReceiptError(archived ?? `no inbox item for ${tossId}`);
     if (TERMINAL.has(current.status) && current.status !== requestedState) {
       throw new ReceiptError(`cannot ${requestedState === 'resolved' ? 'resolve' : 'dismiss'} an item already terminal as ${current.status}`);
     }
@@ -201,9 +202,20 @@ export function transitionWithReceipt(inboxDir, tossId, requestedState, opts = {
       if (body.terminal_state !== requestedState) throw new ReceiptError('existing receipt terminal state conflicts with requested transition');
       return { item: current, receipt: body, changed: false };
     }
-    const at = new Date(opts.now ?? Date.now()).toISOString();
+    if (archived) {
+      throw new ReceiptError(`${archived}; the inbox holds a reopened copy. List such copies with \`xm inbox dedupe\``);
+    }
+    const saved = readLedger(receiptDir(cwd)).map((entry) => entry.receipt).filter((entry) => entry?.toss_id === tossId);
+    const opposite = saved.find((entry) => entry.terminal_state !== requestedState);
+    if (opposite) {
+      throw new ReceiptError(`${tossId} was already ${opposite.terminal_state} (${opposite.terminal_at}), and its receipt says so; cannot record it as ${requestedState}`);
+    }
+    // A run that stopped between the two writes below left only its receipt.
+    // That receipt is immutable, so this run finishes the transition with it.
+    const [unfinished] = saved;
+    const at = unfinished?.terminal_at ?? new Date(opts.now ?? Date.now()).toISOString();
     const terminalItem = { ...current, status: requestedState, updated_at: at, resolved_at: at };
-    receipt = buildTerminalReceipt(terminalItem, {
+    receipt = unfinished ?? buildTerminalReceipt(terminalItem, {
       cwd, receiverProject: opts.receiverProject, now: at, summary: opts.summary, verification: opts.verification,
     });
     persistReceipt(receipt, { cwd });

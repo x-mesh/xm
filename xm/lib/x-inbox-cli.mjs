@@ -56,7 +56,9 @@ import {
   pinInventory, INVENTORY_ACTIONS,
 } from './x-inbox/inbox.mjs';
 import { recordMemMesh, LedgerItemNotFoundError, readLedger } from './x-inbox/ledger.mjs';
-import { archiveExpired, readArchive } from './x-inbox/retention.mjs';
+import {
+  archiveExpired, archivedDuplicates, closedState, readArchive, removeArchivedDuplicates,
+} from './x-inbox/retention.mjs';
 import {
   buildReceiptPayload, materializeReceipt,
   recordReceiptTransport, receiptStatus, transitionWithReceipt, ReceiptError,
@@ -68,7 +70,7 @@ const KNOWN_FLAGS = new Set([
   '--command', '--output', '--output-file', '--fix', '--why', '--to-files',
   '--from-commit', '--pin-id', '--memory-id', '--scope', '--json', '--help',
   '--content', '--content-file', '--pins', '--pins-file', '--partial',
-  '--summary', '--verification', '--receipt-memory-id', '--search-file', '--toss-id', '--all', '--remote', '--force', '--session-hook',
+  '--summary', '--verification', '--receipt-memory-id', '--search-file', '--toss-id', '--all', '--remote', '--force', '--session-hook', '--yes',
 ]);
 
 /**
@@ -505,6 +507,38 @@ async function dropCmd(args) {
   }
 }
 
+/**
+ * List live items that the archive already holds as closed, and remove the
+ * live copies with `--yes`. No sweep first: it would move a live copy over
+ * the archived one before anybody saw the difference.
+ */
+async function dedupeCmd(args) {
+  const cwd = process.cwd();
+  const dir = inboxDirFor(cwd);
+  const remove = hasFlag(args, '--yes');
+  const duplicates = remove ? removeArchivedDuplicates(dir, { cwd }) : archivedDuplicates(dir);
+  const items = duplicates.map(({ item, archived }) => {
+    const pinId = item.mem_mesh?.pin_id;
+    const reannounced = pinId && pinId !== archived.mem_mesh?.pin_id;
+    return {
+      id: item.id, title: item.title, status: item.status, closed_as: closedState(archived),
+      ...(remove && reannounced ? { mcp_calls: { pin_complete: { pin_id: pinId } } } : {}),
+    };
+  });
+  if (hasFlag(args, '--json')) {
+    process.stdout.write(`${JSON.stringify({ ok: true, removed: remove, items }, null, 2)}\n`);
+    return 0;
+  }
+  if (items.length === 0) {
+    process.stdout.write('No reopened copies of archived items.\n');
+    return 0;
+  }
+  process.stdout.write(`${remove ? 'Removed' : 'Found'} ${items.length} reopened copies of archived items\n\n`);
+  for (const item of items) process.stdout.write(`  ${item.id}  [${item.status}, archived as ${item.closed_as}]  ${item.title}\n`);
+  if (!remove) process.stdout.write('\nRe-run with --yes to remove these copies. The archived items and their receipts stay.\n');
+  return 0;
+}
+
 async function receiptCmd(args) {
   const action = args[0];
   const rest = args.slice(1);
@@ -834,6 +868,7 @@ Usage:
   xm inbox take <id>
   xm inbox resolve <id> --summary <text> --verification <text> [--json]   # alias: done
   xm inbox drop <id> --summary <text> [--json]
+  xm inbox dedupe [--yes] [--json]    # reopened copies of archived items; --yes removes them
   xm inbox record <id> [--pin-id <id>] [--memory-id <id> | --search-file <path>] [--scope outbox|inbox] [--json]
   xm inbox materialize --content <memory-json> | --content-file <path>
                        | --search-file <path> --toss-id <id>
@@ -862,6 +897,7 @@ switch (sub) {
   case 'take': code = await takeCmd(rest); break;
   case 'resolve': case 'done': code = await resolveCmd(rest); break;
   case 'drop': code = await dropCmd(rest); break;
+  case 'dedupe': code = await dedupeCmd(rest); break;
   case 'record': code = await recordCmd(rest); break;
   case 'materialize': code = await materializeCmd(rest); break;
   case 'reconcile': code = await reconcileCmd(rest); break;

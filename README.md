@@ -1528,6 +1528,7 @@ xm inbox list                    # unresolved items first
 xm inbox take <id>               # start work on one
 xm inbox resolve <id> --summary "..." --verification "..."   # both required
 xm inbox drop <id> --summary "..."   # no action needed; say why
+xm inbox dedupe                  # list reopened copies of archived items; --yes removes them
 xm inbox receipt status <id>     # did the sender actually receive the receipt?
 ```
 
