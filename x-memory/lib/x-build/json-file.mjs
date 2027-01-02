@@ -17,11 +17,13 @@ export function sleepSync(ms) {
   Atomics.wait(SLEEP_SAB, 0, 0, ms);
 }
 
-// How long a writer waits for a contended lock before failing loud. Stays well
-// under the 10s stale-reclaim window, so a lock left by a crashed process gets
-// reclaimed rather than waited out.
+// How long a writer waits for a contended lock before failing loud. Longer than
+// DEAD_OWNER_MS, so the next writer reclaims a lock left by a crashed process.
 const LOCK_WAIT_MS = 2500;
-const STALE_LOCK_MS = 10_000;
+// Not zero: a live owner in another PID namespace (a container) also looks dead.
+const DEAD_OWNER_MS = 1000;
+// A lock without a PID may belong to a live writer that has not written it yet.
+const UNKNOWN_OWNER_MS = 10_000;
 
 function* acquire(path) {
   const lockPath = path + '.lock';
@@ -41,7 +43,7 @@ function* acquire(path) {
       // Reclaim a lock left behind by a crashed process.
       // Without this, one stale .lock degraded every later write forever.
       try {
-        if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS && reclaimDeadOwner(lockPath)) continue;
+        if (deadStaleOwner(lockPath) && reclaimDeadOwner(lockPath)) continue;
       } catch (error) { if (error.code !== 'ENOENT') throw error; continue; }
       // Lock genuinely held by a live writer. Sleep for real instead of spinning:
       // a busy-spin burns the very CPU the lock holder needs to finish, so under
@@ -82,9 +84,10 @@ function reclaimDeadOwner(lockPath) {
 
 function deadStaleOwner(path) {
   const pid = Number(readFileSync(path, 'utf8'));
-  if (Date.now() - statSync(path).mtimeMs <= STALE_LOCK_MS) return false;
+  const age = Date.now() - statSync(path).mtimeMs;
   // A writer killed between creating the lock and writing its PID leaves no owner to check.
-  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return age > UNKNOWN_OWNER_MS;
+  if (age <= DEAD_OWNER_MS) return false;
   try { process.kill(pid, 0); return false; }
   catch (error) { return error.code === 'ESRCH'; }
 }

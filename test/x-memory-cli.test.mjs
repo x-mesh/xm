@@ -421,6 +421,33 @@ describe('overlapping commands', () => {
     expect(r.stderr).not.toContain('contention');
   });
 
+  test('a lock left by a process that just died does not fail the next save', () => {
+    const p = project();
+    p.run('save', 'before', '--type', 'decision');
+    const dead = spawnSync('node', ['-e', '']).pid;
+    writeFileSync(p.lock, String(dead));
+    const r = p.run('save', 'after', '--type', 'decision');
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(p.titles()).toEqual(['before', 'after']);
+    expect(existsSync(p.lock)).toBe(false);
+  }, 20000);
+
+  test('save and forget leave the index unchanged when the backup cannot be written', () => {
+    const p = project();
+    p.run('save', 'kept', '--type', 'decision');
+    rmSync(`${p.index}.bak`);
+    mkdirSync(`${p.index}.bak`);
+    const before = readFileSync(p.index, 'utf8');
+    for (const args of [['save', 'late', '--type', 'decision'], ['forget', 'mem-001']]) {
+      const r = p.run(...args);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('EISDIR');
+      expect(readFileSync(p.index, 'utf8')).toBe(before);
+    }
+    expect(existsSync(join(p.root, 'memories', 'mem-001.md'))).toBe(true);
+  });
+
   test('read commands do not create the index', () => {
     const p = project();
     for (const args of [['list'], ['stats'], ['recall', 'x'], ['show', 'mem-001'], ['inject'], ['export']]) {

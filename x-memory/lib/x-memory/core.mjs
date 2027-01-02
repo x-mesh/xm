@@ -113,11 +113,11 @@ export function readJSON(path) {
 export function writeJSON(path, data) {
   mkdirSync(dirname(path), { recursive: true });
   const content = JSON.stringify(data, null, 2) + '\n';
+  // Before the rename: a failed backup then reports an error with the file unchanged.
+  writeFileSync(path + '.bak', content, 'utf8');
   const tmp = path + '.tmp';
   writeFileSync(tmp, content, 'utf8');
   renameSync(tmp, path);
-  // Backup
-  writeFileSync(path + '.bak', content, 'utf8');
 }
 
 /** Throws when another process keeps the lock. An unlocked write would drop that process's entry. */
