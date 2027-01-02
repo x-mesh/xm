@@ -1009,3 +1009,88 @@ describe('xm build progress lanes: commands that overlap', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, TIMEOUT);
 });
+
+describe('xm build progress lanes: the root changes its branch', () => {
+  // Another branch is checked out for the work that `during` does, then the first one again.
+  const elsewhere = (ctx, during) => {
+    const first = git(ctx.cwd, 'rev-parse', '--abbrev-ref', 'HEAD');
+    git(ctx.cwd, 'checkout', '-qb', 'other');
+    during();
+    git(ctx.cwd, 'checkout', '-q', first);
+  };
+  const refused = (result, id) => {
+    expect(result.code, result.stdout).toBe(1);
+    expect(result.stderr).toContain('the work of ' + id);
+    expect(result.stderr).toContain('check out the branch that has it');
+  };
+
+  test('a lane does not start without the merged work of the lane it depends on', () => {
+    const ctx = setupDispatch(dispatchPlan());
+    try {
+      elsewhere(ctx, () => laneMerged(ctx, 'A', startLane(ctx, 'A'), 'a\n'));
+      refused(progress(ctx, 'start', 'C'), 'A');
+      expect(progressFile(ctx).tasks.C).toBeUndefined();
+      git(ctx.cwd, 'merge', '-q', '--squash', 'other');
+      git(ctx.cwd, 'commit', '-qm', 'squashed');
+      expect(readFileSync(join(startLane(ctx, 'C'), 'src', 'a.txt'), 'utf8')).toBe('a\n');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a lane does not start without the committed work of the root task it depends on', () => {
+    const ctx = setup();
+    try {
+      elsewhere(ctx, () => finishP(ctx));
+      refused(progress(ctx, 'start', 'A'), 'P');
+      git(ctx.cwd, 'checkout', '-q', 'other');
+      startLane(ctx, 'A');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a root task of a lanes plan does not start without the merged work it depends on', () => {
+    const plan = envelope();
+    plan.tasks.push({ ...plan.tasks[2], id: 'Z', title: 'Join', depends_on: ['A', 'B'], expected_files: ['src/z.txt'], verify_commands: ['true'] });
+    plan.steps.push(['Z']);
+    const ctx = setup(plan);
+    try {
+      finishP(ctx);
+      elsewhere(ctx, () => {
+        for (const id of ['A', 'B']) {
+          laneVerified(ctx, id);
+          expect(progress(ctx, 'merge', id).code).toBe(0);
+        }
+      });
+      refused(progress(ctx, 'start', 'Z'), 'A, B');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a contract consumer is not verified without the work of its producer', () => {
+    const ctx = setupDispatch(dispatchPlan());
+    try {
+      const d = startLane(ctx, 'D');
+      writeFileSync(join(d, 'src', 'd.txt'), 'd\n');
+      elsewhere(ctx, () => laneMerged(ctx, 'B', startLane(ctx, 'B'), 'api\n'));
+      refused(progress(ctx, 'verify', 'D'), 'B');
+      expect(statuses(ctx).D).toBe('in_progress');
+      git(ctx.cwd, 'merge', '-q', '--ff-only', 'other');
+      expect(json(progress(ctx, 'verify', 'D')).status).toBe('lane_verified');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
+  test('a lane starts when a later task undid the files of a root task on purpose', () => {
+    const plan = envelope();
+    const task = (id, depends_on, file, verify) => ({ ...plan.tasks[0], id, title: id, depends_on, expected_files: file, verify_commands: [verify] });
+    plan.tasks = [plan.tasks[0], task('Q', ['P'], ['src/p.txt', 'src/q.txt'], 'test ! -e src/p.txt'), task('A', ['Q'], ['src/a.txt'], 'true'), task('B', ['Q'], ['src/b.txt'], 'true')];
+    plan.steps = [['P'], ['Q'], ['A', 'B']];
+    const ctx = setup(plan);
+    try {
+      finishP(ctx);
+      expect(progress(ctx, 'start', 'Q').code).toBe(0);
+      rmSync(join(ctx.cwd, 'src', 'p.txt'));
+      writeFileSync(join(ctx.cwd, 'src', 'q.txt'), 'q\n');
+      expect(progress(ctx, 'verify', 'Q').code).toBe(0);
+      git(ctx.cwd, 'add', '-A', 'src');
+      git(ctx.cwd, 'commit', '-qm', 'Q');
+      startLane(ctx, 'A');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+});
