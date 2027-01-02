@@ -98,7 +98,7 @@ function isAncestor(cwd, commit, of) {
 // the plan, so it stays when another branch is checked out. A squashed or rebased merge loses
 // its commit and keeps its files, so a task is missing only when every file is back at its
 // baseline and no later task put them back. A root task has no commit to look for.
-function missingWork(session, records, ids) {
+export function missingWork(session, records, ids) {
   const { root } = session;
   const settled = session.plan.tasks.filter((task) => settledForPlan(records, task));
   // A later task that lists the same files can have undone them. Its work is in the root when one
@@ -128,7 +128,11 @@ export function requireEarlierWork(session, task, records) {
 }
 
 function failMissing(session, task, refusal, missing, again) {
-  fail('task ' + task.id + ' ' + refusal + ': the work of ' + missing.join(', ') + ' is recorded as done but is not in the repository root, which is on ' + rootBranch(session.root) + '; check out the branch that has it, or merge that branch, then run `' + again + '` again');
+  fail('task ' + task.id + ' ' + refusal + ': ' + describeMissing(session, missing) + ', then run `' + again + '` again');
+}
+
+export function describeMissing(session, missing) {
+  return 'the work of ' + missing.join(', ') + ' is recorded as done but is not in the repository root, which is on ' + rootBranch(session.root) + '; check out the branch that has it, or merge that branch';
 }
 
 function hasMergeHead(root) {

@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { modifyJSON, readJSON, writeMD, exitFail } from './cli-io.mjs';
-import { cmdMerge, isLaneTask, requireEarlierWork, startLane, verifyLane, waitForMerge } from './plan-lanes.mjs';
+import { cmdMerge, describeMissing, isLaneTask, missingWork, requireEarlierWork, startLane, verifyLane, waitForMerge } from './plan-lanes.mjs';
 import { schedule, unmet } from './plan-schedule.mjs';
 import { killProcessGroup, processGroupRuns } from './process-group.mjs';
 
@@ -505,11 +505,14 @@ async function cmdShow(args, json) {
 async function cmdNext(args, json) {
   const session = await loadSession(args);
   requireExecutable(session);
-  const next = schedule(session.plan, readProgress(session).tasks, stateForPlan);
+  const records = readProgress(session).tasks;
+  const next = schedule(session.plan, records, stateForPlan);
+  const missing = session.plan.execution?.lanes === true ? missingWork(session, records, new Set(session.plan.tasks.map((task) => task.id))) : [];
   if (json) {
-    console.log(JSON.stringify({ plan_id: session.runId, ...next }, null, 2));
+    console.log(JSON.stringify({ plan_id: session.runId, ...next, ...(missing.length ? { missing_work: missing } : {}) }, null, 2));
     return;
   }
+  if (missing.length) console.error('Warning: ' + describeMissing(session, missing));
   if (next.done) console.log('Every task is verified.');
   else {
     console.log('Start now: ' + (next.start.join(', ') || 'none'));
