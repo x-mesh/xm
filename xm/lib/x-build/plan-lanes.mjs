@@ -37,8 +37,14 @@ function progressCommand(session, sub, task) {
   return 'xm build progress ' + sub + ' --plan ' + session.runId + ' --task ' + task.id;
 }
 
-function git(cwd, args) {
-  return spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: MAX_GIT_BUFFER, timeout: 30000 });
+function git(cwd, args, { timeout = 30000 } = {}) {
+  return spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: MAX_GIT_BUFFER, timeout });
+}
+
+// The project's commit and merge hooks can run a whole test suite. git-kit runs the same hooks
+// without a limit, and stopping git halfway leaves a part of the merge behind.
+function gitWithHooks(cwd, args) {
+  return git(cwd, args, { timeout: 0 });
 }
 
 function gitOut(cwd, args) {
@@ -287,7 +293,7 @@ function updateLane(session, task, record, json) {
   const head = gitHead(session.root);
   if (isAncestor(lane.path, head, 'HEAD')) return;
   commitLane(session, task, lane, again);
-  const merged = git(lane.path, ['merge', '--no-ff', '-m', 'chore(lane): update from the root (' + task.id + ')', head]);
+  const merged = gitWithHooks(lane.path, ['merge', '--no-ff', '-m', 'chore(lane): update from the root (' + task.id + ')', head]);
   if (!merged.error && merged.status === 0) return;
   const detail = String(merged.stdout || merged.stderr || merged.error?.message || '').trim();
   if (!hasMergeHead(lane.path)) fail('merging the root into lane ' + lane.path + ' failed: ' + detail);
@@ -522,7 +528,7 @@ function mergeLane(session, task, record, json) {
     else console.error('merge of lane ' + branch + ' aborted: `' + command + '` exited with ' + exit + ' in the repository root after the merge. ' + task.id + ' stays lane_verified; fix it in the lane, then verify and merge again');
     return exitFail(VERIFY_FAILED, 'verification failed');
   }
-  const concluded = git(root, ['commit', '--no-edit']);
+  const concluded = gitWithHooks(root, ['commit', '--no-edit']);
   if (concluded.error || concluded.status !== 0) {
     const detail = String(concluded.stderr || concluded.stdout || concluded.error?.message || '').trim();
     abortMerge(session, before);
