@@ -24,10 +24,11 @@
  */
 
 import {
-  readLedger, writeLedger, writeLedgerIfAbsent, reconcile, RECONCILE_ACTIONS, validateItem,
+  readLedger, writeLedger, writeLedgerIfAbsent, reconcile, RECONCILE_ACTIONS, validateItem, assertOwnedLedgerDir,
 } from './ledger.mjs';
 import { resolveMemMeshProjectId } from './target.mjs';
 import { PIN_MEMORY_MARKER } from './toss.mjs';
+import { archiveDirFor, readArchive } from './retention.mjs';
 import { isClosedElsewhere, otherClaimants } from './state.mjs';
 import { join, resolve } from 'node:path';
 
@@ -117,7 +118,8 @@ function assertOwnedInboxDir(dir, cwd) {
  *
  * Existing ids are deliberately left byte-for-byte untouched. In particular,
  * a repeated memory search must not reset a locally progressed or terminal
- * item back to `delivered`. This makes materialization idempotent while the
+ * item back to `delivered`, including one the retention sweep has archived.
+ * This makes materialization idempotent while the
  * local ledger remains authoritative for receiving-side status.
  *
  * @param {string} dir receiving `.xm/inbox` directory
@@ -152,6 +154,13 @@ export function materializeMemory(dir, memoryContent, opts = {}) {
   if (typeof opts.memoryId === 'string' && opts.memoryId.length > 0) mem_mesh.memory_id = opts.memoryId;
   if (typeof opts.pinId === 'string' && opts.pinId.length > 0) mem_mesh.pin_id = opts.pinId;
   const item = { ...payload, status: 'delivered', mem_mesh };
+  assertOwnedLedgerDir(archiveDirFor(inboxDir), cwd);
+  // Read live before archive: the sweep writes the archive copy before it
+  // removes the live file, so this order cannot miss an item in transit.
+  if (!readLedger(inboxDir).some((entry) => entry.id === item.id)) {
+    const archived = readArchive(inboxDir).find((entry) => entry.id === item.id);
+    if (archived) return { item: archived, created: false };
+  }
   // `writeLedgerIfAbsent` performs the duplicate check atomically. A second
   // materialization can race with another session's take/resolve, but it may
   // only return that local state — never overwrite it with `delivered`.
@@ -543,7 +552,7 @@ export function pinInventory(dir, pins, opts = {}) {
   }
   const complete = opts.complete !== false;
   const items = readLedger(dir);
-  const byId = new Map(items.map((item) => [item.id, item]));
+  const byId = new Map([...readArchive(dir), ...items].map((item) => [item.id, item]));
   const listedPinIds = new Set(pins.map((pin) => pin?.id).filter((id) => typeof id === 'string'));
 
   const pinReports = pins.map((pin) => {

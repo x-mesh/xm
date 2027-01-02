@@ -25,6 +25,7 @@ import {
   pinInventory,
   INVENTORY_ACTIONS,
 } from '../xm/lib/x-inbox/inbox.mjs';
+import { archiveExpired, readArchive } from '../xm/lib/x-inbox/retention.mjs';
 
 function makeItem(overrides = {}) {
   return {
@@ -442,5 +443,48 @@ describe('pinInventory — pin-side drift against the ledger', () => {
     expect(report.summary).toEqual({ materialize: 0, renotify: 0, unmappable: 0, none: 2 });
 
     expect(() => pinInventory(dir, { pins: [] })).toThrow(TypeError);
+  });
+});
+
+describe('archived items stay closed', () => {
+  const ID = 'toss-20260719-a1b2c3d4';
+  const closedAt = '2026-07-20T00:00:00.000Z';
+  const now = '2026-09-01T00:00:00.000Z';
+  const closings = [
+    ['resolved here', { status: 'resolved', resolved_at: closedAt }],
+    ['dismissed here', { status: 'dismissed', resolved_at: closedAt }],
+    ['resolved on another machine', {
+      status: 'delivered', remote_state: { state: 'resolved', hosts: [], closed_by: 'other', checked_at: closedAt },
+    }],
+  ];
+
+  for (const [label, closing] of closings) {
+    test(`an item ${label} is neither reported nor materialized again after the archive sweep`, () => {
+      const payload = makeItem({ id: ID, to_project: 'receiver', mem_mesh: { pin_id: 'pin-1' } });
+      writeLedger(dir, { ...payload, ...closing }, { cwd: root });
+      expect(archiveExpired(dir, { cwd: root, now }).archivedIds).toEqual([ID]);
+
+      const report = pinInventory(dir, [{ id: 'pin-1', content: `${ID} — title`, status: 'completed' }]);
+      expect(report.summary).toEqual({ materialize: 0, renotify: 0, unmappable: 0, none: 1 });
+      expect(report.items).toEqual([]);
+
+      const archived = readArchive(dir);
+      const result = materializeMemory(dir, JSON.stringify(payload), { cwd: root, projectId: 'receiver' });
+      expect(result).toEqual({ item: archived[0], created: false });
+      expect(readLedger(dir)).toEqual([]);
+      expect(readArchive(dir)).toEqual(archived);
+    });
+  }
+
+  test('an item restored from the archive takes precedence over its archived copy', () => {
+    const payload = makeItem({ id: ID, to_project: 'receiver', mem_mesh: { pin_id: 'pin-1' } });
+    writeLedger(dir, { ...payload, status: 'resolved', resolved_at: closedAt }, { cwd: root });
+    archiveExpired(dir, { cwd: root, now });
+    writeLedger(dir, { ...payload, status: 'in_progress' }, { cwd: root });
+
+    const report = pinInventory(dir, [{ id: 'pin-1', content: `${ID} — title`, status: 'completed' }]);
+    expect(report.pins[0].action).toBe(INVENTORY_ACTIONS.RENOTIFY);
+    const result = materializeMemory(dir, JSON.stringify(payload), { cwd: root, projectId: 'receiver' });
+    expect(result.item.status).toBe('in_progress');
   });
 });

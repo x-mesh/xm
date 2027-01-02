@@ -8,6 +8,7 @@
 import { join } from 'node:path';
 import { mkdirSync, openSync, closeSync, unlinkSync, lstatSync } from 'node:fs';
 import { readLedger, writeLedger, writeLedgerIfAbsent, validateItem, assertOwnedLedgerDir } from './ledger.mjs';
+import { archiveDirFor, readArchive } from './retention.mjs';
 import { resolveMemMeshProjectId } from './target.mjs';
 
 export const RECEIPT_TAG = 'inbox-receipt';
@@ -253,16 +254,18 @@ export function materializeReceipt(outboxDir, content, opts = {}) {
 /** Store successful delivery without changing the terminal receipt itself. */
 export function recordReceiptTransport(inboxDir, tossId, memoryId, opts = {}) {
   nonEmpty(memoryId, 'memory_id');
-  const item = readLedger(inboxDir).find((entry) => entry.id === tossId);
+  const live = readLedger(inboxDir).find((entry) => entry.id === tossId);
+  const item = live ?? readArchive(inboxDir).find((entry) => entry.id === tossId);
   if (!item || !item.receipt) throw new ReceiptError(`no pending receipt for ${tossId}`);
   if (item.receipt.transport === 'delivered' && item.receipt.memory_id === memoryId) return item;
   const updated = { ...item, receipt: { ...item.receipt, transport: 'delivered', memory_id: memoryId } };
-  writeLedger(inboxDir, updated, { cwd: opts.cwd ?? process.cwd() });
+  writeLedger(live ? inboxDir : archiveDirFor(inboxDir), updated, { cwd: opts.cwd ?? process.cwd() });
   return updated;
 }
 
 export function receiptStatus(cwd, tossId) {
-  const inbox = readLedger(join(cwd, '.xm', 'inbox')).find((item) => item.id === tossId);
+  const inboxDir = join(cwd, '.xm', 'inbox');
+  const inbox = [...readLedger(inboxDir), ...readArchive(inboxDir)].find((item) => item.id === tossId);
   const outbox = readLedger(join(cwd, '.xm', 'outbox')).find((item) => item.id === tossId);
   const item = inbox ?? outbox;
   if (!item) throw new ReceiptError(`no inbox or outbox item for ${tossId}`);

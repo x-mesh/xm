@@ -72,7 +72,7 @@
  * unconditionally on every invocation, no debouncing required.
  */
 
-import { existsSync, unlinkSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { readLedger, writeLedger } from './ledger.mjs';
@@ -209,8 +209,8 @@ export function archiveExpired(ledgerDir, opts = {}) {
   const archivedIds = [];
   for (const item of archive) {
     writeLedger(archiveDirFor(ledgerDir), item, { cwd });
-    const source = join(ledgerDir, `${item.id}.json`);
-    if (existsSync(source)) unlinkSync(source);
+    // `force`: a parallel sweep of the same ledger can remove the file first.
+    rmSync(join(ledgerDir, `${item.id}.json`), { force: true });
     archivedIds.push(item.id);
   }
   return { archivedIds, keptItems: keep };

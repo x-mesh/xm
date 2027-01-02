@@ -890,3 +890,77 @@ describe('xm inbox pending — undelivered outbox items and their resend payload
     }
   });
 });
+
+describe('xm inbox after the 30-day archive', () => {
+  const ID = 'toss-20260719-a1b2c3d4';
+  const closedItem = {
+    id: ID, from_project: 'sender', to_project: 'receiver', created_at: '2026-07-19T00:00:00.000Z',
+    status: 'delivered', title: 'old report', mem_mesh: { pin_id: 'pin-1' },
+  };
+
+  function withProject(fn) {
+    const home = mkdtempSync(join(tmpdir(), 'x-inbox-cli-home-'));
+    const cwd = mkdtempSync(join(tmpdir(), 'x-inbox-cli-project-'));
+    try {
+      const inbox = join(cwd, '.xm', 'inbox');
+      mkdirSync(inbox, { recursive: true });
+      const live = join(inbox, `${ID}.json`);
+      writeFileSync(live, JSON.stringify(closedItem));
+      fn({ home, cwd, live, archived: join(inbox, 'archive', `${ID}.json`) });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }
+
+  function backdate(path) {
+    const item = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync(path, JSON.stringify({ ...item, resolved_at: '2026-07-20T00:00:00.000Z' }));
+  }
+
+  test('a pending receipt can still be retried in full, recorded, and read', () => {
+    withProject(({ home, cwd, live, archived }) => {
+      expect(runCli(['resolve', ID, '--summary', 's', '--verification', 'v'], { home, cwd }).status).toBe(0);
+      backdate(live);
+      expect(runCli(['list'], { home, cwd }).status).toBe(0);
+      expect(existsSync(live)).toBe(false);
+
+      const retry = JSON.parse(runCli(['receipt', 'retry', ID, '--json'], { home, cwd }).stdout);
+      expect(Object.keys(retry.mcp_calls).sort()).toEqual(['add', 'pin_complete', 'state_pin_add']);
+      expect(retry.mcp_calls.pin_complete).toEqual({ pin_id: 'pin-1' });
+
+      expect(runCli(['receipt', 'record', ID, '--memory-id', 'memory-1'], { home, cwd }).status).toBe(0);
+      expect(existsSync(live)).toBe(false);
+      expect(JSON.parse(readFileSync(archived, 'utf8')).receipt.transport).toBe('delivered');
+
+      const status = JSON.parse(runCli(['receipt', 'status', ID, '--json'], { home, cwd }).stdout);
+      expect(status).toMatchObject({ scope: 'inbox', status: 'resolved', receipt: { transport: 'delivered' } });
+    });
+  });
+
+  test('a sweep succeeds when a parallel sweep removes the source file first', () => {
+    withProject(({ home, cwd, live, archived }) => {
+      writeFileSync(live, JSON.stringify({ ...closedItem, status: 'resolved', resolved_at: '2026-07-20T00:00:00.000Z' }));
+      const preload = join(home, 'parallel-sweep.cjs');
+      writeFileSync(preload, `
+        const fs = require('fs');
+        const unlink = fs.unlinkSync;
+        for (const name of ['unlinkSync', 'rmSync']) {
+          const original = fs[name];
+          fs[name] = (path, ...rest) => {
+            if (String(path).endsWith('/inbox/${ID}.json')) { unlink(path); console.error('parallel sweep won'); }
+            return original(path, ...rest);
+          };
+        }
+        require('module').syncBuiltinESMExports();
+      `);
+      const r = spawnSync('node', ['--require', preload, CLI_PATH, 'list'], {
+        encoding: 'utf8', env: { ...process.env, HOME: home }, cwd, timeout: 10000,
+      });
+      expect(r.stderr).toBe('parallel sweep won\n');
+      expect(r.status).toBe(0);
+      expect(existsSync(live)).toBe(false);
+      expect(existsSync(archived)).toBe(true);
+    });
+  });
+});
