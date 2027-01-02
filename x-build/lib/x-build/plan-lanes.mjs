@@ -364,7 +364,7 @@ function rejectedUpdate(lane, merged, clean, again) {
   fail(failed + discarded + '\nThe merge was undone. Fix the cause, then run `' + again + '`');
 }
 
-export function verifyLane(session, task, record, json) {
+export async function verifyLane(session, task, record, json) {
   if (!record || !LANE_STATES.includes(record.state) || !record.lane) fail('task ' + task.id + ' has no lane record; run `' + progressCommand(session, 'start', task) + '` first');
   if (record.task_hash !== taskHash(task)) fail('plan task ' + task.id + ' changed since start; run `xm build progress start` again');
   const path = record.lane.path;
@@ -374,7 +374,7 @@ export function verifyLane(session, task, record, json) {
   updateLane(session, task, record, json);
   const verifiedTree = laneTree(path);
   for (const command of ownCommands(task)) {
-    const result = runCommand(session, command, path);
+    const result = await runCommand(session, command, path);
     if (result.status === 0 && !result.error) continue;
     const exit = result.status ?? (result.error?.code || result.signal || 'unknown');
     // A lane that fails its commands is not ready to merge, whatever it passed before.
@@ -495,7 +495,7 @@ export async function cmdMerge(args, json) {
   const release = takeMergeLock(session);
   try {
     waitForStarts(session);
-    mergeLane(session, task, mergeableRecord(session, task), json);
+    await mergeLane(session, task, mergeableRecord(session, task), json);
   } finally {
     release();
   }
@@ -542,7 +542,7 @@ function reportConflict(session, task, record, message, json) {
   return exitFail(VERIFY_FAILED, 'merge conflict');
 }
 
-function mergeLane(session, task, record, json) {
+async function mergeLane(session, task, record, json) {
   const { root } = session;
   const { branch, path } = record.lane;
   const again = progressCommand(session, 'merge', task);
@@ -582,7 +582,7 @@ function mergeLane(session, task, record, json) {
   // files are not compared: the plan-wide commands run in the root with the last task.
   const checked = !untracked && gitOut(root, ['write-tree']).trim() === record.lane_verified_tree;
   for (const command of checked ? [] : ownCommands(task)) {
-    const result = runCommand(session, command);
+    const result = await runCommand(session, command);
     if (result.status === 0 && !result.error) continue;
     const exit = result.status ?? (result.error?.code || result.signal || 'unknown');
     abortMerge(session, before);
@@ -603,12 +603,12 @@ function mergeLane(session, task, record, json) {
 // Records a committed merge, removes the lane, and decides the task as a root task. With
 // `recovered`, the merge was committed by an earlier run that stopped before recording it, so
 // the task's commands run again in the root first: the root can have moved since.
-function concludeMerge(session, task, lane, mergeCommit, json, { recovered = false } = {}) {
+async function concludeMerge(session, task, lane, mergeCommit, json, { recovered = false } = {}) {
   const { root } = session;
   const { branch, path } = lane;
   if (recovered) {
     for (const command of ownCommands(task)) {
-      const result = runCommand(session, command);
+      const result = await runCommand(session, command);
       if (result.status === 0 && !result.error) continue;
       const exit = result.status ?? (result.error?.code || result.signal || 'unknown');
       markMerged(session, task, mergeCommit);

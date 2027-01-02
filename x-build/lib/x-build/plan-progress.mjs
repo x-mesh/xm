@@ -1,5 +1,5 @@
 /** Per-plan progress state and a generated tasks.md checklist for an x-plan PlanEnvelope. */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -7,10 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { modifyJSON, readJSON, writeMD, exitFail } from './cli-io.mjs';
 import { cmdMerge, isLaneTask, requireEarlierWork, startLane, verifyLane, waitForMerge } from './plan-lanes.mjs';
 import { schedule, unmet } from './plan-schedule.mjs';
+import { killProcessGroup, processGroupRuns } from './process-group.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DEFAULT_COMMAND_TIMEOUT_MS = 120000;
+// After the time limit a command gets SIGTERM and this long to clean up before SIGKILL.
+const COMMAND_STOP_GRACE_MS = 1000;
+const GROUP_POLL_MS = 20;
+const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
 export const VERIFY_FAILED = 2;
 
 async function loadPlanNormalizer() {
@@ -243,8 +248,43 @@ function commandTimeoutMs(plan) {
   return seconds ? seconds * 1000 : DEFAULT_COMMAND_TIMEOUT_MS;
 }
 
+// The command gets its own process group, so the time limit also stops the processes it started.
+// That group is not the terminal's foreground group: Ctrl-C reaches only this process, which
+// passes the signal on and then ends by it.
 export function runCommand(session, command, cwd = session.root) {
-  return spawnSync(process.env.SHELL || '/bin/sh', ['-lc', command], { cwd, stdio: 'ignore', timeout: commandTimeoutMs(session.plan) });
+  return new Promise((done) => {
+    let child = null, error = null, timer = null, graceEnds = 0;
+    const release = () => {
+      clearTimeout(timer);
+      for (const signal of INTERRUPT_SIGNALS) process.removeListener(signal, interrupt);
+    };
+    const interrupt = (signal) => {
+      release();
+      killProcessGroup(child, error ? 'SIGKILL' : signal);
+      process.kill(process.pid, signal);
+    };
+    const expire = () => {
+      error = Object.assign(new Error('the command reached its time limit'), { code: 'ETIMEDOUT' });
+      graceEnds = Date.now() + COMMAND_STOP_GRACE_MS;
+      killProcessGroup(child, 'SIGTERM');
+      timer = setTimeout(() => killProcessGroup(child), COMMAND_STOP_GRACE_MS);
+    };
+    for (const signal of INTERRUPT_SIGNALS) process.on(signal, interrupt);
+    child = spawn(process.env.SHELL || '/bin/sh', ['-lc', command], { cwd, stdio: 'ignore', detached: true });
+    timer = setTimeout(expire, commandTimeoutMs(session.plan));
+    child.once('error', (spawnError) => { release(); done({ status: null, signal: null, error: spawnError }); });
+    child.once('exit', (status, signal) => {
+      clearTimeout(timer);
+      // The shell can end before the processes it started, which still have the rest of the grace period.
+      const settle = () => {
+        if (error && Date.now() < graceEnds && processGroupRuns(child)) { timer = setTimeout(settle, GROUP_POLL_MS); return; }
+        release();
+        if (error) killProcessGroup(child);
+        done({ status, signal, error });
+      };
+      settle();
+    });
+  });
 }
 
 async function cmdVerify(args, json) {
@@ -272,12 +312,12 @@ async function cmdVerify(args, json) {
 // Runs the task's own commands unless `ownPassed`, then records the outcome by the rules
 // below and prints it. A lane merge calls this after the task's commands passed in the root;
 // `extra` adds its fields to the JSON output.
-export function recordVerification(session, task, current, json, { ownPassed = false, extra = {} } = {}) {
+export async function recordVerification(session, task, current, json, { ownPassed = false, extra = {} } = {}) {
   const own = ownCommands(task);
   const planCommands = session.plan.validation.commands;
-  const firstFailure = (commands) => {
+  const firstFailure = async (commands) => {
     for (const command of commands) {
-      const result = runCommand(session, command);
+      const result = await runCommand(session, command);
       if (result.status === 0 && !result.error) continue;
       return { command, exit: result.status ?? (result.error?.code || result.signal || 'unknown') };
     }
@@ -296,23 +336,23 @@ export function recordVerification(session, task, current, json, { ownPassed = f
   // task, they run again: its files can have changed since. Commands cannot run under the
   // lock, so the results are collected here and `decide` checks off only a task that has one.
   const recheck = new Map();
-  const recheckDeferred = () => {
+  const recheckDeferred = async () => {
     const snapshot = readProgress(session).tasks;
     for (const other of session.plan.tasks) {
-      if (other.id !== task.id && stateForPlan(snapshot, other) === 'deferred') recheck.set(other.id, firstFailure(ownCommands(other)));
+      if (other.id !== task.id && stateForPlan(snapshot, other) === 'deferred') recheck.set(other.id, await firstFailure(ownCommands(other)));
     }
   };
   let planFailure = null;
   let planRan = false;
-  const runPlanCommands = () => {
-    planFailure = firstFailure(planCommands);
+  const runPlanCommands = async () => {
+    planFailure = await firstFailure(planCommands);
     planRan = true;
-    if (!planFailure) recheckDeferred();
+    if (!planFailure) await recheckDeferred();
   };
   if (own.length) {
-    const failure = ownPassed ? null : firstFailure(own);
+    const failure = ownPassed ? null : await firstFailure(own);
     if (failure) return failed(failure, 'task');
-  } else runPlanCommands();
+  } else await runPlanCommands();
   const verifiedHead = gitHead(session.root);
   const now = () => new Date().toISOString();
   const verifiedRecord = (previous, files, commands, extra = {}) => ({
@@ -397,7 +437,7 @@ export function recordVerification(session, task, current, json, { ownPassed = f
   };
   let outcome = decide();
   if (outcome.state === 'needs_plan_commands') {
-    runPlanCommands();
+    await runPlanCommands();
     outcome = decide();
   }
   if (outcome.state === 'failed') {
