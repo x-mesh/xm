@@ -29,18 +29,24 @@ function predecessors(plan) {
   return new Map(ordered.map((task) => [task.id, inherited(task.id)]));
 }
 
+// Every task that must be done before the task starts, through the tasks in between.
+function ancestors(before, id, seen = new Set()) {
+  for (const earlier of before.get(id) || []) if (!seen.has(earlier)) { seen.add(earlier); ancestors(before, earlier, seen); }
+  return seen;
+}
+
+export function startsAfter(plan, taskId) {
+  return ancestors(predecessors(plan), taskId);
+}
+
 // True when the task can run beside another task, so it needs its own worktree. A task that
 // always runs alone stays in the root: a worktree would only add cost.
 export function runsInLane(plan, taskId) {
   if (plan.execution?.lanes !== true) return false;
   const before = predecessors(plan);
-  const ancestors = (id, seen = new Set()) => {
-    for (const earlier of before.get(id) || []) if (!seen.has(earlier)) { seen.add(earlier); ancestors(earlier, seen); }
-    return seen;
-  };
   if (!plan.tasks.find((task) => task.id === taskId).verify_commands) return false;
-  const own = ancestors(taskId);
-  return plan.tasks.some((other) => other.id !== taskId && !own.has(other.id) && !ancestors(other.id).has(taskId));
+  const own = ancestors(before, taskId);
+  return plan.tasks.some((other) => other.id !== taskId && !own.has(other.id) && !ancestors(before, other.id).has(taskId));
 }
 
 // Tasks that must be done before the task can start, and are not. A deferred task is done: its

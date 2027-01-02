@@ -8,7 +8,7 @@ import {
   VERIFY_FAILED, fail, gitHead, hashFiles, loadSession, ownCommands, readProgress, recordVerification,
   requireExecutable, requireTask, runCommand, settledForPlan, taskHash, writeTasks,
 } from './plan-progress.mjs';
-import { runsInLane } from './plan-schedule.mjs';
+import { runsInLane, startsAfter } from './plan-schedule.mjs';
 
 const LANE_STATES = ['in_progress', 'lane_verified', 'merge_conflict'];
 // A merge that runs commands in the root can take minutes, so a start gives up early and names
@@ -92,6 +92,43 @@ function rootTrackedChanges(root) {
 
 function isAncestor(cwd, commit, of) {
   return git(cwd, ['merge-base', '--is-ancestor', commit, of]).status === 0;
+}
+
+// The settled tasks among `ids` whose work is not in the root: the record belongs to
+// the plan, so it stays when another branch is checked out. A squashed or rebased merge loses
+// its commit and keeps its files, so a task is missing only when every file is back at its
+// baseline and no later task put them back. A root task has no commit to look for.
+function missingWork(session, records, ids) {
+  const { root } = session;
+  const settled = session.plan.tasks.filter((task) => settledForPlan(records, task));
+  // A later task that lists the same files can have undone them. Its work is in the root when one
+  // of its other files is not at its baseline.
+  const undidFiles = (later, task) => {
+    if (!later.expected_files.some((file) => task.expected_files.includes(file))) return false;
+    const others = later.expected_files.filter((file) => !task.expected_files.includes(file));
+    const now = hashFiles(root, others);
+    return others.some((file) => now[file] !== records[later.id].baseline_files?.[file]);
+  };
+  return settled.filter((task) => {
+    if (!ids.has(task.id)) return false;
+    const { baseline_files: baseline, lane } = records[task.id];
+    if (lane?.merge_commit && isAncestor(root, lane.merge_commit, 'HEAD')) return false;
+    if (settled.some((later) => startsAfter(session.plan, later.id).has(task.id) && undidFiles(later, task))) return false;
+    const current = hashFiles(root, task.expected_files);
+    return task.expected_files.every((file) => current[file] === baseline?.[file]);
+  }).map((task) => task.id);
+}
+
+// An open lane keeps the commit it was cut from, so starting it again does not read the root.
+export function requireEarlierWork(session, task, records) {
+  const lane = records[task.id]?.lane;
+  if (lane && !lane.merged_at) return;
+  const missing = missingWork(session, records, startsAfter(session.plan, task.id));
+  if (missing.length) failMissing(session, task, 'cannot start', missing, progressCommand(session, 'start', task));
+}
+
+function failMissing(session, task, refusal, missing, again) {
+  fail('task ' + task.id + ' ' + refusal + ': the work of ' + missing.join(', ') + ' is recorded as done but is not in the repository root, which is on ' + rootBranch(session.root) + '; check out the branch that has it, or merge that branch, then run `' + again + '` again');
 }
 
 function hasMergeHead(root) {
@@ -287,6 +324,8 @@ function updateLane(session, task, record, json) {
   const again = progressCommand(session, 'verify', task);
   const open = session.plan.tasks.filter((other) => task.contract_deps?.includes(other.id) && !settledForPlan(records, other)).map((other) => other.id);
   if (open.length) fail('task ' + task.id + ' was written against the contract of ' + open.join(', ') + ', not verified yet; merge ' + open.join(', ') + ' first, then run `' + again + '`');
+  const missing = missingWork(session, records, new Set(task.contract_deps));
+  if (missing.length) failMissing(session, task, 'cannot be verified', missing, again);
   // Checked before the commands: they must not pass because of a file that the merge leaves out.
   ownChanges(session, task, lane, again);
   refuseIgnoredFiles(session, task, record, again);

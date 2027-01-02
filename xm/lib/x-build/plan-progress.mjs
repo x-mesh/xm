@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { modifyJSON, readJSON, writeMD, exitFail } from './cli-io.mjs';
-import { cmdMerge, isLaneTask, startLane, verifyLane, waitForMerge } from './plan-lanes.mjs';
+import { cmdMerge, isLaneTask, requireEarlierWork, startLane, verifyLane, waitForMerge } from './plan-lanes.mjs';
 import { schedule, unmet } from './plan-schedule.mjs';
 import { killProcessGroup, processGroupRuns } from './process-group.mjs';
 
@@ -201,6 +201,7 @@ function cmdStart(args, json) {
     const records = readProgress(session).tasks;
     const open = lanes ? unmet(session.plan, records, task.id, stateForPlan) : [];
     if (open.length) fail('task ' + task.id + ' cannot start: ' + open.join(', ') + ' of an earlier step ' + (open.length > 1 ? 'are' : 'is') + ' not verified; it needs their work or edits the same files, so verify them first');
+    if (lanes) requireEarlierWork(session, task, records);
     if (isLaneTask(session.plan, task, records[task.id])) return startLane(session, task, json);
     const baselineHead = gitHead(session.root);
     const hashedNow = hashFiles(session.root, task.expected_files);
