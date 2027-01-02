@@ -10,6 +10,26 @@ bumps shipped in each marketplace release.
 
 ## [Unreleased]
 
+## [2.62.0] - 2027-01-02
+
+### Added
+
+- **xm:** `/xm:what-if-loop` without a topic asks for the topic, searches once, and asks whether to run one challenge, several, or all of them. Only the chosen challenges run.
+- **xm:** `xm inbox dedupe` lists reopened copies of archived inbox items. `--yes` removes them. A copy with its own pin also needs `--pin-completed <pin-id>`.
+
+### Changed
+
+- **xm:** `take`, `resolve`, and `drop` on an archived item say how and when it was closed instead of reporting that it does not exist. The exit code stays 1.
+- **xm:** `xm inbox remote-status` in the sending project writes the delivery pin and the receiver's state to the outbox. A toss that the receiver took, resolved, or dropped is no longer reported as undelivered.
+
+### Fixed
+
+- **xm:** inbox items that were archived 30 days after they were closed no longer come back as open, and their receipts can still be retried and recorded.
+- **xm:** `resolve` and `drop` refuse a reopened copy of a closed item, so the sender does not get a second, contradicting receipt.
+- **xm:** parallel inbox commands no longer undo a recorded receipt delivery while old items are archived.
+
+Plugin versions: xm 2.62.0.
+
 ## [2.61.0] - 2027-01-02
 
 ### Added
