@@ -7,7 +7,8 @@
 // source hint accurate for sub-assets (flow.md, flow/*.mjs, strategies/*.md).
 import { describe, test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findSourcePath } from '../.claude/hooks/marketplace-copies.mjs';
@@ -70,26 +71,38 @@ describe('block-marketplace-copy — allows non-marketplace edits', () => {
 });
 
 describe('block-marketplace-copy — protected set matches sync-bundle.sh', () => {
-  const sync = spawnSync('bash', ['scripts/sync-bundle.sh', '--check'], { cwd: REPO, encoding: 'utf8' });
-  const copies = new Set([...sync.stdout.matchAll(/^  OK {3}(.+)$/gm)].map((match) => match[1]));
-  const tracked = spawnSync('git', ['ls-files', 'xm', 'x-*'], { cwd: REPO, encoding: 'utf8' }).stdout.trim().split('\n');
+  // The xtrace output names both arguments of each sync_file call.
+  const sync = spawnSync('bash', ['-x', 'scripts/sync-bundle.sh', '--check'], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const sources = new Map([...sync.stderr.matchAll(/^\++ sync_file (\S+) (\S+)$/gm)].map(([, source, copy]) => [copy, source]));
+  const reported = [...sync.stdout.matchAll(/^  OK {3}(.+)$/gm)].map((match) => match[1]);
+  const tracked = spawnSync('git', ['ls-files', 'xm', 'x-*'], { cwd: REPO, encoding: 'utf8' });
 
-  test('every copy is blocked and the hint names its authoritative source', () => {
+  test('every copy is blocked and the hint names the source that the script copies', () => {
     expect(sync.status).toBe(0);
-    expect(copies.size).toBeGreaterThan(300);
-    const wrong = [...copies].filter((copy) => {
-      const source = findSourcePath(copy, REPO);
-      return !source || copies.has(source) || !readFileSync(join(REPO, source)).equals(readFileSync(join(REPO, copy)));
-    });
+    expect(reported.length).toBeGreaterThan(300);
+    expect([...sources.keys()].sort()).toEqual([...new Set(reported)].sort());
+    const wrong = [...sources].filter(([copy, source]) => findSourcePath(copy, REPO) !== source);
     expect(wrong).toEqual([]);
   });
 
-  test('a file that is not a copy is blocked only when its source exists', () => {
-    const wrong = tracked.filter((file) => {
-      const source = copies.has(file) ? null : findSourcePath(file, REPO);
-      return source && !existsSync(join(REPO, source));
-    });
-    expect(wrong).toEqual([]);
+  test('a tracked file that is not a copy stays editable', () => {
+    expect(tracked.status).toBe(0);
+    const blocked = tracked.stdout.trim().split('\n').filter((file) => !sources.has(file) && findSourcePath(file, REPO));
+    // x-agent holds the same TEAM.md, but the script does not copy it.
+    expect(blocked).toEqual(['xm/skills/agent/TEAM.md']);
+  });
+
+  test('a file with the same name in another plugin does not change the hint', () => {
+    const root = mkdtempSync(join(tmpdir(), 'xm-copies-'));
+    try {
+      for (const plugin of ['x-build', 'x-review']) {
+        mkdirSync(join(root, plugin, 'lib'), { recursive: true });
+        writeFileSync(join(root, plugin, 'lib', 'is-main-module.mjs'), '');
+      }
+      expect(findSourcePath('xm/lib/is-main-module.mjs', root)).toBe('x-review/lib/is-main-module.mjs');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test.each([
@@ -99,6 +112,8 @@ describe('block-marketplace-copy — protected set matches sync-bundle.sh', () =
     'xm/lib/x-extreme/core.mjs',
     'x-solver/lib/default-config.json',
     'x-build/lib/x-build/json-file.mjs',
+    'x-solver/lib/x-build/local-helper.mjs',
+    'x-panel/lib/x-build/local-helper.mjs',
   ])('allows %s, which has no other source', (file) => {
     expect(runHook('Edit', file).status).toBe(0);
   });

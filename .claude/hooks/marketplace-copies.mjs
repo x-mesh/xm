@@ -18,11 +18,23 @@ const MIRRORED_TREES = {
   'xm/lib/cost/': 'x-build/lib/cost/',
 };
 
-function pluginDirs(root) {
-  return fs.readdirSync(root, { withFileTypes: true })
+// Modules that a plugin carries from another plugin, in the same layout as xm/lib.
+const VENDORED_MODULES = {
+  'x-build': 'x-plan',
+  'x-dashboard': 'x-build',
+  'x-memory': 'x-build',
+  'x-panel': 'x-build',
+};
+
+// The script copies every lib/*.mjs of these plugins, so they win over a file with the same name elsewhere.
+const WHOLE_LIB_PLUGINS = ['x-review', 'x-solver', 'x-remote'];
+
+function pluginDirs(root, file) {
+  const dirs = fs.readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name.startsWith('x-'))
     .map((entry) => entry.name)
     .sort();
+  return file.endsWith('.mjs') ? [...WHOLE_LIB_PLUGINS, ...dirs] : dirs;
 }
 
 /** The path that `rel` is copied from, or null when `rel` is edited in place. */
@@ -44,17 +56,18 @@ export function findSourcePath(rel, root) {
     return exists(`${source}/${top}`) ? `${source}/${rest}` : null;
   }
 
-  // x-dashboard, x-memory, x-panel, and x-build carry modules of another plugin in the same layout as xm.
   const module = rel.match(/^(xm|x-[^/]+)\/lib\/(x-[^/]+)\/(.+)$/);
   if (module) {
     const [, holder, owner, rest] = module;
-    return holder !== owner && exists(`${owner}/lib/${owner}`) ? `${owner}/lib/${owner}/${rest}` : null;
+    const source = `${owner}/lib/${owner}/${rest}`;
+    if (holder === 'xm') return exists(`${owner}/lib/${owner}`) ? source : null;
+    return VENDORED_MODULES[holder] === owner && exists(source) ? source : null;
   }
 
   const shared = rel.match(/^xm\/(lib|commands)\/([^/]+)$/);
   if (shared) {
-    const source = pluginDirs(root).map((plugin) => `${plugin}/${shared[1]}/${shared[2]}`).find(exists);
-    return source ? (SINGLE_FILES[source] ?? source) : null;
+    const [, dir, file] = shared;
+    return pluginDirs(root, file).map((plugin) => `${plugin}/${dir}/${file}`).find(exists) ?? null;
   }
 
   return null;
