@@ -939,7 +939,11 @@ export function abandonAdaptiveRun(input) {
   if (JSON.stringify(currentDirtyHashes) !== JSON.stringify(lease.baseline_dirty_hashes)) {
     throw new Error('cannot abandon after baseline dirty bytes changed');
   }
-  if (lease.status === 'verification_failed') {
+  // A planned-fallback lease keeps the direct attempt's verification failure whatever its own
+  // status is, and only an outcome resolves that failure.
+  const unresolvedFailure = unresolvedVerificationFailures(readAdaptiveRoutingEvents(), lease.task_class)
+    .some((event) => event.decision_id === lease.decision_id);
+  if (lease.status === 'verification_failed' || unresolvedFailure) {
     const receipt = readLocalJSON(receiptPath(lease.decision_id));
     recordAdaptiveOutcome({
       decision_id: lease.decision_id, task_class: lease.task_class, selected_route: lease.selected_route,
