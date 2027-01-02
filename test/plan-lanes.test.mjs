@@ -898,10 +898,9 @@ describe('xm build progress next', () => {
   }
 
   const inMerge = '[ -f "$(git rev-parse --git-path MERGE_HEAD)" ] || exit 0\n';
-  for (const [name, hook, body, discarded] of [
+  for (const [name, hook, body] of [
     ['a pre-merge-commit hook', 'pre-merge-commit', ''],
     ['a commit-msg hook', 'commit-msg', inMerge],
-    ['a hook that edits a merged file', 'pre-merge-commit', 'echo formatted >> z.txt\n', 'z.txt'],
   ]) {
     test(name + ' that rejects the update of a lane is no conflict, and verify works when it passes', () => {
       const ctx = setupDispatch(dispatchPlan());
@@ -912,7 +911,6 @@ describe('xm build progress next', () => {
         expect(rejected.code).toBe(1);
         expect(rejected.stdout).not.toContain('merge_conflict');
         expect(rejected.stderr).toContain('lint failed');
-        if (discarded) expect(rejected.stderr).toContain('were discarded: ' + discarded);
         expect(statuses(ctx).A).toBe('in_progress');
         expect(hasMergeHead(lane)).toBe(false);
         expect(git(lane, 'status', '--porcelain')).toBe('');
@@ -920,6 +918,30 @@ describe('xm build progress next', () => {
         expect(json(progress(ctx, 'verify', 'A')).status).toBe('lane_verified');
         expect(progress(ctx, 'merge', 'A').code).toBe(0);
         expect(readFileSync(join(ctx.cwd, 'src', 'a.txt'), 'utf8')).toMatch(/^lane\n[\s\S]*\nroot\n$/);
+      } finally { cleanup(ctx); }
+    }, TIMEOUT);
+  }
+
+  for (const [name, body] of [['leaves unstaged', ''], ['stages', 'git add z.txt\n'], ['stages and then reverts in the working tree', 'git add z.txt\necho z1 > z.txt\n']]) {
+    test('an edit that a rejecting hook ' + name + ' stays in the lane until the named command drops it', () => {
+      const ctx = setupDispatch(dispatchPlan());
+      try {
+        const lane = laneBehindRoot(ctx);
+        const path = addHook(ctx, 'pre-merge-commit', 'echo formatted >> z.txt\n' + body + 'echo "lint failed" >&2\nexit 1\n');
+        const rejected = progress(ctx, 'verify', 'A');
+        expect(rejected.code).toBe(1);
+        expect(rejected.stderr).toContain('lint failed');
+        expect(rejected.stderr).toContain('would be lost: z.txt');
+        expect(hasMergeHead(lane)).toBe(true);
+        expect(git(lane, 'diff', 'HEAD', '--', 'z.txt') + git(lane, 'diff', '--cached', '--', 'z.txt')).toContain('+formatted');
+        rmSync(path);
+        const again = progress(ctx, 'verify', 'A');
+        expect(again.code).toBe(1);
+        const command = "git -C '" + lane + "' reset --hard HEAD";
+        for (const result of [rejected, again]) expect(result.stderr).toContain('`' + command + '`');
+        expect(again.stderr).toContain('a merge is in progress');
+        expect(spawnSync('/bin/sh', ['-c', command]).status).toBe(0);
+        expect(json(progress(ctx, 'verify', 'A')).status).toBe('lane_verified');
       } finally { cleanup(ctx); }
     }, TIMEOUT);
   }
