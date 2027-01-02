@@ -188,15 +188,24 @@ export function describeArchived(ledgerDir, id) {
 }
 
 /**
- * Live items that also have an archived copy. xm 2.61.0 and older reopened an
- * archived report this way, and a second transition then contradicts its receipt.
+ * True when `item` is a second life of the archived report. A live copy that
+ * carries the same receipt was restored, or written while a sweep moved the
+ * item; the next sweep merges it.
+ */
+export function isReopened(item, archived) {
+  return Boolean(archived) && !(item.receipt && item.receipt.id === archived.receipt?.id);
+}
+
+/**
+ * Live items that reopened an archived report, as xm 2.61.0 and older did. A
+ * second transition of such a copy contradicts the first receipt.
  *
  * @returns {Array<{ item: object, archived: object }>}
  */
 export function archivedDuplicates(ledgerDir) {
   const archive = new Map(readArchive(ledgerDir).map((item) => [item.id, item]));
   return readLedger(ledgerDir)
-    .filter((item) => archive.has(item.id))
+    .filter((item) => isReopened(item, archive.get(item.id)))
     .map((item) => ({ item, archived: archive.get(item.id) }));
 }
 
@@ -218,6 +227,8 @@ export function removeArchivedDuplicates(ledgerDir, opts = {}) {
  * Each item is moved by one rename: a crash mid-sweep leaves it in exactly
  * one place, and a parallel sweep that loses the rename cannot write its
  * older snapshot over a receipt delivery recorded in the archive meanwhile.
+ * A reopened copy stays live, because the move would replace the first report
+ * and its receipt with the second life of it.
  *
  * @param {string} ledgerDir - e.g. `.xm/inbox` (absolute or cwd-relative)
  * @param {object} [opts]
@@ -236,8 +247,13 @@ export function archiveExpired(ledgerDir, opts = {}) {
   const { keep, archive } = partitionForArchive(items, now, retentionDays);
   if (archive.length === 0) return { archivedIds: [], keptItems: keep };
 
+  const archived = new Map(readArchive(ledgerDir).map((item) => [item.id, item]));
   const archivedIds = [];
   for (const item of archive) {
+    if (isReopened(item, archived.get(item.id))) {
+      keep.push(item);
+      continue;
+    }
     if (moveLedgerItem(ledgerDir, archiveDirFor(ledgerDir), item.id, { cwd })) archivedIds.push(item.id);
   }
   return { archivedIds, keptItems: keep };

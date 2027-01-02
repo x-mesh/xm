@@ -930,7 +930,7 @@ describe('xm inbox after the 30-day archive', () => {
 
   test('a pending receipt can still be retried in full, recorded, and read', () => {
     withProject(({ home, cwd, live, archived }) => {
-      expect(runCli(['resolve', ID, '--summary', 's', '--verification', 'v'], { home, cwd }).status).toBe(0);
+      const first = JSON.parse(runCli(['resolve', ID, '--summary', 's', '--verification', 'v', '--json'], { home, cwd }).stdout);
       backdate(live);
       expect(runCli(['list'], { home, cwd }).status).toBe(0);
       expect(existsSync(live)).toBe(false);
@@ -938,6 +938,9 @@ describe('xm inbox after the 30-day archive', () => {
       const retry = JSON.parse(runCli(['receipt', 'retry', ID, '--json'], { home, cwd }).stdout);
       expect(Object.keys(retry.mcp_calls).sort()).toEqual(['add', 'pin_complete', 'state_pin_add']);
       expect(retry.mcp_calls.pin_complete).toEqual({ pin_id: 'pin-1' });
+      expect(retry.mcp_calls.add).toEqual(first.mcp_calls.add);
+      expect(retry.mcp_calls.state_pin_add).toMatchObject({ project_id: 'receiver', tags: ['inbox-state', ID] });
+      expect(retry.mcp_calls.state_pin_add.content).toContain(`inbox-state resolved · ${ID} · `);
 
       expect(runCli(['receipt', 'record', ID, '--memory-id', 'memory-1'], { home, cwd }).status).toBe(0);
       expect(existsSync(live)).toBe(false);
@@ -980,15 +983,23 @@ describe('xm inbox after the 30-day archive', () => {
       writeFileSync(live, JSON.stringify({ ...closedItem, status: 'resolved', resolved_at: expiredAt }));
       const body = JSON.stringify({ ...closedItem, to_project: 'receiver-mesh', mem_mesh: {} });
       const r = runWithPreload(['materialize', '--content', body, '--json'], { home, cwd, script: `
-        const link = fs.linkSync;
-        const sweep = () => {
-          fs.mkdirSync(${JSON.stringify(join(archived, '..'))}, { recursive: true });
-          fs.renameSync(${JSON.stringify(live)}, ${JSON.stringify(archived)});
-        };
-        fs.linkSync = (from, to) => { sweep(); return link(from, to); };` });
+        const read = fs.readFileSync;
+        let raced = false;
+        fs.readFileSync = (path, ...rest) => {
+          const content = read(path, ...rest);
+          if (!raced && String(path).endsWith('/inbox/${ID}.json')) {
+            raced = true;
+            fs.mkdirSync(${JSON.stringify(join(archived, '..'))}, { recursive: true });
+            fs.renameSync(path, ${JSON.stringify(archived)});
+            console.error('parallel sweep won');
+          }
+          return content;
+        };` });
+      expect(r.stderr).toBe('parallel sweep won\n');
       expect(r.status).toBe(0);
       expect(JSON.parse(r.stdout)).toMatchObject({ created: false, item: { status: 'resolved' } });
-      if (existsSync(live)) expect(JSON.parse(readFileSync(live, 'utf8')).status).toBe('resolved');
+      expect(existsSync(live)).toBe(false);
+      expect(existsSync(archived)).toBe(true);
     });
   });
 
@@ -1039,6 +1050,53 @@ describe('xm inbox after the 30-day archive', () => {
     });
   });
 
+  test('a copy with an opposite receipt is refused, and the first receipt stays the one that is delivered', () => {
+    withProject((ctx) => {
+      const { home, cwd, live, archived } = ctx;
+      const second = { schema: 'xm.inbox.receipt.v1', id: `receipt-${ID}-dismissed`, toss_id: ID, from_project: 'receiver', to_project: 'sender', terminal_state: 'dismissed', terminal_at: new Date(Date.now() + 1000).toISOString(), summary: 's', verification: '' };
+      reopen(ctx, { status: 'dismissed', mem_mesh: { pin_id: 'pin-2' }, receipt: { ...second, transport: 'pending' } });
+      const r = runCli(['drop', ID], { home, cwd });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('xm inbox dedupe');
+      expect(JSON.parse(readFileSync(archived, 'utf8')).status).toBe('resolved');
+      expect(JSON.parse(readFileSync(live, 'utf8')).status).toBe('dismissed');
+
+      const retry = JSON.parse(runCli(['receipt', 'retry', ID], { home, cwd }).stdout);
+      expect(JSON.parse(retry.mcp_calls.add.content).terminal_state).toBe('resolved');
+      expect(retry.mcp_calls.pin_complete).toEqual({ pin_id: 'pin-1' });
+      expect(runCli(['receipt', 'record', ID, '--memory-id', 'memory-1'], { home, cwd }).status).toBe(0);
+      expect(JSON.parse(readFileSync(archived, 'utf8')).receipt.transport).toBe('delivered');
+      expect(JSON.parse(readFileSync(live, 'utf8')).receipt.transport).toBe('pending');
+    });
+  });
+
+  test('a reopened copy without a receipt does not hide the archived receipt', () => {
+    withProject((ctx) => {
+      const { home, cwd, archived } = ctx;
+      reopen(ctx, { mem_mesh: { pin_id: 'pin-2' } });
+      const retry = JSON.parse(runCli(['receipt', 'retry', ID], { home, cwd }).stdout);
+      expect(retry.mcp_calls.pin_complete).toEqual({ pin_id: 'pin-1' });
+      expect(retry.mcp_calls.state_pin_add).toBeDefined();
+      expect(runCli(['receipt', 'record', ID, '--memory-id', 'memory-1'], { home, cwd }).status).toBe(0);
+      expect(JSON.parse(readFileSync(archived, 'utf8')).receipt.transport).toBe('delivered');
+      expect(JSON.parse(runCli(['receipt', 'status', ID, '--json'], { home, cwd }).stdout))
+        .toMatchObject({ status: 'resolved', receipt: { transport: 'delivered' } });
+    });
+  });
+
+  test('a live copy with the archived receipt is not a reopened copy', () => {
+    withProject((ctx) => {
+      const { home, cwd, live, archived } = ctx;
+      reopen(ctx);
+      const item = JSON.parse(readFileSync(archived, 'utf8'));
+      writeFileSync(live, JSON.stringify({ ...item, receipt: { ...item.receipt, transport: 'delivered', memory_id: 'memory-1' } }));
+      expect(JSON.parse(runCli(['dedupe', '--yes', '--json'], { home, cwd }).stdout).items).toEqual([]);
+      expect(runCli(['list'], { home, cwd }).status).toBe(0);
+      expect(existsSync(live)).toBe(false);
+      expect(JSON.parse(readFileSync(archived, 'utf8')).receipt.transport).toBe('delivered');
+    });
+  });
+
   test('dedupe lists reopened copies, and removes them only with --yes', () => {
     withProject((ctx) => {
       const { home, cwd, live, archived } = ctx;
@@ -1050,9 +1108,11 @@ describe('xm inbox after the 30-day archive', () => {
       const preview = JSON.parse(runCli(['dedupe', '--json'], { home, cwd }).stdout);
       expect(preview).toMatchObject({ ok: true, removed: false });
       expect(preview.items).toEqual([expect.objectContaining({ id: ID, status: 'in_progress', closed_as: 'resolved' })]);
-      expect(preview.items[0].mcp_calls).toBeUndefined();
+      expect(preview.items[0].mcp_calls).toEqual({ pin_complete: { pin_id: 'pin-2' } });
       expect(existsSync(live)).toBe(true);
-      expect(runCli(['dedupe'], { home, cwd }).stdout).toContain('--yes');
+      const text = runCli(['dedupe'], { home, cwd }).stdout;
+      expect(text).toContain('--yes');
+      expect(text).toContain('pin-2');
 
       const done = JSON.parse(runCli(['dedupe', '--yes', '--json'], { home, cwd }).stdout);
       expect(done.removed).toBe(true);
