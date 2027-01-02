@@ -1,0 +1,220 @@
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { judgeEvidence, limitReached } from '../xm/lib/x-extreme/loop.mjs';
+
+const CLI = join(import.meta.dir, '..', 'xm', 'lib', 'x-extreme-cli.mjs');
+const roots = [];
+let root;
+let repo;
+
+const git = (cwd, ...args) => {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(result.stderr);
+  return result.stdout.trim();
+};
+const cli = (cwd, ...args) => {
+  const result = spawnSync('node', [CLI, ...args, '--json'], { cwd, encoding: 'utf8', env: { ...process.env, HOME: root } });
+  return { code: result.status, stderr: result.stderr, json: result.stdout ? JSON.parse(result.stdout) : null };
+};
+const loop = (...args) => cli(repo, 'loop', ...args);
+const commit = (cwd, files, message) => {
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(cwd, name), text);
+  git(cwd, 'add', '-A');
+  git(cwd, 'commit', '-qm', message);
+};
+const add = (target, mode = 'break') => loop('add', '--mode', mode, '--target', target, '--why', 'app.js:1');
+const finish = (round, ...extra) => loop('finish', '--round', String(round), '--summary', 'done', ...extra);
+const open = (target = 'app', mode = 'break') => {
+  expect(add(target, mode).code).toBe(0);
+  return loop('next').json;
+};
+const reproduce = (cwd) => {
+  expect(cli(cwd, 'open', '--mode', 'break', '--target', 'app').code).toBe(0);
+  return cli(cwd, 'try', '--claim', 'app loses the value', '--stress', 'node app.js stress', '--control', 'node app.js', '--expect', 'LOST value', '--runs', '3');
+};
+
+const BROKEN_APP = "const mark = 'LOST';\nif (process.argv[2]) { console.log(mark + ' value'); process.exit(1); }\n";
+
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'xm-loop-')));
+  roots.push(root);
+  repo = join(root, 'repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q');
+  git(repo, 'config', 'user.email', 'test@example.com');
+  git(repo, 'config', 'user.name', 'test');
+  commit(repo, { '.gitignore': '.xm/\n', 'app.js': BROKEN_APP, 'check.js': "process.exit(require('fs').existsSync('bad') ? 1 : 0);\n" }, 'base');
+});
+afterAll(() => roots.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+describe('rounds', () => {
+  test('a reproduced and fixed defect ends as fixed, and keeps its branch and records', () => {
+    loop('start', '--topic', 'app', '--rounds', '2', '--check', 'node check.js');
+    const round = open();
+    expect(round).toMatchObject({ action: 'run', round: 1, of: 2, mode: 'break', target: 'app' });
+    expect(reproduce(round.worktree).json.claim.verdict).toBe('reproduced');
+    writeFileSync(join(round.worktree, '.xm', 'extreme', 'harness.mjs'), 'harness');
+    commit(round.worktree, { 'app.js': '' }, 'fix the app');
+    expect(cli(round.worktree, 'recheck').code).toBe(0);
+
+    const done = finish(1, '--question', 'Refuse the save?');
+    expect(done.json).toMatchObject({ finished: true, outcome: 'fixed', check: 'passed', branch: round.branch, worktree: null });
+    expect(done.json.commits).toHaveLength(1);
+    expect(existsSync(round.worktree)).toBe(false);
+    expect(git(repo, 'show', `${round.branch}:app.js`)).toBe('');
+    const status = loop('status').json;
+    expect(readFileSync(join(status.records, 'rounds', '1', 'harness.mjs'), 'utf8')).toBe('harness');
+    expect(status.questions).toEqual([{ round: 1, question: 'Refuse the save?' }]);
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+  });
+
+  test('a defect without a recheck on the final commit stays found', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree } = open();
+    reproduce(worktree);
+    commit(worktree, { 'app.js': '' }, 'fix');
+    cli(worktree, 'recheck');
+    commit(worktree, { 'app.js': BROKEN_APP }, 'undo the fix');
+    expect(finish(1).json).toMatchObject({ outcome: 'found', branch: null });
+  });
+
+  test('a round without a recorded verdict is unsettled whatever its summary says, and leaves no branch', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { branch } = open();
+    expect(loop('finish', '--round', '1', '--summary', 'fixed a severe defect').json).toMatchObject({ outcome: 'unsettled', branch: null });
+    expect(git(repo, 'branch', '--list', branch)).toBe('');
+  });
+
+  test('a failed check keeps the round open until it is finished as an error', () => {
+    loop('start', '--topic', 'app', '--rounds', '2', '--check', 'node check.js');
+    const { worktree, branch } = open();
+    commit(worktree, { bad: '' }, 'break the check');
+    const refused = finish(1);
+    expect(refused.code).toBe(3);
+    expect(refused.json).toMatchObject({ finished: false, worktree });
+    expect(loop('next').json).toMatchObject({ action: 'run', round: 1, resumed: true, worktree_exists: true });
+    expect(finish(1, '--error', 'the check fails').json).toMatchObject({ outcome: 'error', branch, worktree: null });
+  });
+
+  test('uncommitted work is refused, and survives an error', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree } = open();
+    writeFileSync(join(worktree, 'draft.js'), 'draft');
+    expect(finish(1).stderr).toContain('draft.js');
+    expect(finish(1, '--error', 'the agent stopped').json).toMatchObject({ outcome: 'error', worktree });
+    expect(readFileSync(join(worktree, 'draft.js'), 'utf8')).toBe('draft');
+  });
+
+  test('a lost worktree can only end as an error', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree } = open();
+    rmSync(worktree, { recursive: true });
+    expect(loop('next').json).toMatchObject({ round: 1, worktree_exists: false });
+    expect(finish(1).stderr).toContain('--error');
+    expect(finish(1, '--error', 'gone').json.outcome).toBe('error');
+  });
+
+  test.each([['passed', 'improved', true], ['missing', 'unsettled', false]])('a measured gain with audit %s is %s', (_, outcome, audited) => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    const { worktree } = open('app', 'smaller');
+    cli(worktree, 'init', '--mode', 'smaller', '--target', 'app', '--goal', '50%', '--scope', 'app.js', '--check', 'true', '--protect', 'check.js');
+    commit(worktree, { 'app.js': 'const mark = 1;\n' }, 'shrink');
+    expect(cli(worktree, 'measure', '--note', 'shrink').code).toBe(0);
+    if (audited) expect(cli(worktree, 'audit', '--cmd', 'node app.js').code).toBe(0);
+    expect(finish(1).json.outcome).toBe(outcome);
+  });
+});
+
+describe('the queue and the stop rules', () => {
+  test('start needs one limit, an ignored store, and no other active loop', () => {
+    expect(loop('start', '--topic', 'app').code).toBe(2);
+    expect(loop('start', '--topic', 'app', '--all', '--rounds', '2').code).toBe(2);
+    expect(loop('start', '--topic', 'app', '--all').code).toBe(0);
+    expect(loop('start', '--topic', 'other', '--all').stderr).toContain('still active');
+    expect(loop('stop', '--reason', 'enough').json.stop_reason).toBe('enough');
+    commit(repo, { '.gitignore': '' }, 'track everything');
+    expect(loop('start', '--topic', 'app', '--all').stderr).toContain('.gitignore');
+  });
+
+  test('a known challenge is not queued again', () => {
+    loop('start', '--topic', 'app', '--rounds', '5');
+    expect(add('Config  saves').code).toBe(0);
+    expect(add('config saves').code).toBe(3);
+    expect(add('config saves', 'prove').json).toMatchObject({ added: true, queued: 2 });
+  });
+
+  test('--all searches once, runs the queue, and takes no challenge after that', () => {
+    loop('start', '--topic', 'app', '--all');
+    expect(loop('next').json).toMatchObject({ action: 'search', known: [] });
+    add('one');
+    add('two');
+    expect(loop('next').json).toMatchObject({ round: 1, of: 2, target: 'one' });
+    expect(add('three').stderr).toContain('no new candidates');
+    finish(1);
+    expect(loop('next').json.target).toBe('two');
+    finish(2);
+    expect(loop('next').json).toMatchObject({ action: 'stop', state: 'stopped', stop_reason: 'every candidate is done', outcomes: { unsettled: 2 } });
+    expect(loop('next').json.action).toBe('stop');
+  });
+
+  test('--rounds searches again when the queue is empty, and stops when that finds nothing', () => {
+    loop('start', '--topic', 'app', '--rounds', '5');
+    open('one');
+    finish(1);
+    expect(loop('next').json).toMatchObject({ action: 'search', rounds_left: 4, known: ['break one'] });
+    expect(loop('next', '--searched').json).toMatchObject({ action: 'stop', stop_reason: 'every candidate is done' });
+  });
+
+  test('the round limit leaves the rest of the queue in the report', () => {
+    loop('start', '--topic', 'app', '--rounds', '1');
+    add('one');
+    add('two');
+    loop('next');
+    expect(finish(1).json.stops_next).toContain('all 1 rounds');
+    expect(loop('next').json).toMatchObject({ action: 'stop', not_run: [{ mode: 'break', target: 'two' }] });
+  });
+
+  test('a loop with an open round cannot be stopped', () => {
+    loop('start', '--topic', 'app', '--rounds', '2');
+    open();
+    expect(loop('stop', '--reason', 'enough').stderr).toContain('round 1 is open');
+  });
+
+  const at = (minute) => new Date(Date.UTC(2027, 0, 1, 0, minute)).toISOString();
+  const state = (outcomes, extra) => ({ limit: 10, dry_limit: 3, max_minutes: 240, rounds: outcomes.map((outcome, i) => ({ outcome, started_at: at(i * 10), finished_at: at(i * 10 + 10) })), ...extra });
+  test.each([
+    [['found', 'no_gain', 'proved'], {}, null],
+    [['found', 'no_gain', 'proved', 'unsettled'], {}, 'found no defect'],
+    [['no_gain', 'no_finding', 'caught'], {}, null],
+    [['error', 'found', 'error'], {}, null],
+    [['found', 'error', 'error'], {}, 'ended with an error'],
+    [['found', 'found'], { limit: 2 }, 'all 2 rounds'],
+    [['found', 'found'], { limit: null }, null],
+    [['found', 'found'], { max_minutes: 20 }, 'time limit'],
+  ])('after %j with %j the limit is %p', (outcomes, extra, reason) => {
+    const reached = limitReached(state(outcomes, extra));
+    if (reason) expect(reached).toContain(reason);
+    else expect(reached).toBeNull();
+  });
+});
+
+describe('judgeEvidence', () => {
+  const claim = (verdict, commit = 'head', name = 'rule') => ({ claim: name, verdict, commit, case: name });
+  test.each([
+    ['prove', [claim('proved', 'old')], 'proved'],
+    ['prove', [claim('proved'), claim('unproven', 'head', 'other')], 'unsettled'],
+    ['prove', [claim('counterexample', 'old')], 'found'],
+    ['prove', [claim('counterexample', 'old'), claim('proved')], 'fixed'],
+    ['prove', [claim('counterexample', 'old'), claim('proved', 'old')], 'found'],
+    ['break', [claim('unconfirmed')], 'no_finding'],
+    ['break', [], 'unsettled'],
+    ['bugs', [claim('caught'), claim('missed', 'head', 'other')], 'caught'],
+    ['bugs', [claim('missed')], 'unsettled'],
+  ])('%s with %j is %s', (mode, claims, outcome) => {
+    expect(judgeEvidence({ mode, claims, cases: ['rule', 'other'] }, 'head').outcome).toBe(outcome);
+  });
+});

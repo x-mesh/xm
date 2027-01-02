@@ -11,6 +11,7 @@ import { isMainModule } from './is-main-module.mjs';
 import { countTokens, tokensGainedOutside } from './x-extreme/count.mjs';
 import { DEFAULT_TIMEOUT_MS, UsageError, changedSince, cleanHead, git, load, newId, parseArgs, positiveInteger, required, requireIgnoredStore, runShell, save, unwindOnSignals } from './x-extreme/core.mjs';
 import { EVIDENCE_MODES, applyBroken, inCheckout, open, printEvidence, recheck, summarizeEvidence, tryClaim } from './x-extreme/evidence.mjs';
+import { loopCommand, printLoop } from './x-extreme/loop.mjs';
 
 export const STALL_LIMIT = 3;
 const MIN_GAIN = 0.03;
@@ -41,10 +42,22 @@ Evidence modes: a claim, commands that test it, a verdict
 
   status [--id ID]                     Show the attempts or claims and their verdicts
 
---protect, --scope, --exclude, --case, --tests, --checker, and --broken repeat. All commands
+Loop: a queue of challenges, one round and one worktree at a time
+  loop start --topic TEXT --all|--rounds N [--check CMD] [--base REF] [--max-minutes 240]
+       [--dry-limit 3] [--timeout-ms N]
+  loop add --mode MODE --target TEXT --why TEXT [--goal GOAL]
+                                       Queue a challenge; exit 3 when it is already known
+  loop next [--searched]               Open the next round, ask for a search, or stop
+  loop finish --round N --summary TEXT [--question TEXT] [--error TEXT]
+                                       Read the verdicts of the round and close it
+  loop stop --reason TEXT              End the loop before its limit
+  loop status                          Show every round, branch, and open question
+  All loop commands take --id LOOP.
+
+--protect, --scope, --exclude, --case, --tests, --checker, --broken, and --question repeat. All commands
 accept --json. Exit codes: 0 ok, keep, a claim settled by evidence, or every rechecked
-claim fixed; 1 error; 2 usage; 3 revert, failed audit, a claim without enough evidence, or a
-rechecked claim that is not fixed.
+claim fixed; 1 error; 2 usage; 3 revert, failed audit, a claim without enough evidence, a
+rechecked claim that is not fixed, a known loop challenge, or a round whose check failed.
 `;
 
 export function median(values) {
@@ -264,7 +277,7 @@ function print(result) {
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
-const COMMANDS = { init, measure, audit, open, try: tryClaim, recheck, status };
+const COMMANDS = { init, measure, audit, open, try: tryClaim, recheck, status, loop: (args) => loopCommand(args, summarize) };
 
 if (isMainModule(import.meta.url)) {
   const [name, ...args] = process.argv.slice(2);
@@ -276,6 +289,7 @@ if (isMainModule(import.meta.url)) {
       if (!Object.hasOwn(COMMANDS, name)) throw new UsageError(`unknown command: ${name}`);
       const { code, result } = await COMMANDS[name](args);
       if (args.includes('--json')) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      else if (name === 'loop') printLoop(result);
       else print(result);
       process.exitCode = code;
     } catch (error) {
