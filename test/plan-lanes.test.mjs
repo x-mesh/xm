@@ -1475,6 +1475,24 @@ describe('xm build progress lanes: the root changes its branch', () => {
     }, TIMEOUT);
   }
 
+  test('a lane does not start when two root tasks that edit the same file are both missing', () => {
+    const plan = envelope();
+    plan.tasks.splice(1, 0, { ...plan.tasks[0], id: 'Q', title: 'Q', depends_on: ['P'] });
+    for (const id of ['A', 'B']) plan.tasks.find((task) => task.id === id).depends_on = ['Q'];
+    plan.steps = [['P'], ['Q'], ['A', 'B']];
+    const ctx = setup(plan);
+    try {
+      elsewhere(ctx, () => {
+        finishP(ctx);
+        expect(progress(ctx, 'start', 'Q').code).toBe(0);
+        writeFileSync(join(ctx.cwd, 'src', 'p.txt'), 'q\n');
+        expect(progress(ctx, 'verify', 'Q').code).toBe(0);
+        git(ctx.cwd, 'commit', '-qam', 'Q');
+      });
+      refused(progress(ctx, 'start', 'A'), 'P');
+    } finally { cleanup(ctx); }
+  }, TIMEOUT);
+
   test('a lane starts when a later task undid the files of a root task on purpose', () => {
     const plan = envelope();
     const task = (id, depends_on, file, verify) => ({ ...plan.tasks[0], id, title: id, depends_on, expected_files: file, verify_commands: [verify] });
