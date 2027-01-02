@@ -10,6 +10,29 @@ bumps shipped in each marketplace release.
 
 ## [Unreleased]
 
+## [2.63.0] - 2027-01-02
+
+### Added
+
+- **x-build:** in a plan with lanes, `xm build progress next` names the completed tasks whose work is not in the checked-out branch. The `--json` output lists them in `missing_work`. `done` and the exit code do not change.
+
+### Changed
+
+- **x-build:** in a plan with lanes, `progress start`, and `progress verify` of a task with `contract_deps`, exit 1 when the checked-out branch does not have the work of an earlier task that the task needs.
+- **x-build:** `progress verify` and `progress merge` run each check command in its own session. A command that asks for a password on the terminal, such as `sudo`, can fail.
+- **x-build:** commit and merge hooks that run during a lane merge no longer have a 30-second limit.
+
+### Fixed
+
+- **x-build:** an expected file that git ignores no longer disappears with its lane after the merge. `verify` and `merge` refuse the lane and print the command that adds the file.
+- **x-build:** a rename in a lane is checked by its old name too, so it can no longer delete a file outside `expected_files`.
+- **x-build:** a merge lock that a killed merge left no longer blocks later merges when another process has its pid, and two merges can no longer take the lock at once.
+- **x-build:** a check command that reaches its time limit is stopped together with the processes that it started.
+- **x-build:** a lane update that a hook rejects is no longer reported as a merge conflict. If files were edited during the update, the lane stays as it is, and the error names the files and the command that drops the edits.
+- **x-build:** lanes work when git prints more than 1 MiB, such as a long list of untracked files.
+
+Plugin versions: xm 2.63.0, x-build 3.33.0.
+
 ## [2.62.0] - 2027-01-02
 
 ### Added
