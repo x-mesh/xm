@@ -33,14 +33,15 @@ export function unwindOnSignals() {
   }
 }
 
-const REPEATABLE = ['protect', 'scope', 'exclude', 'case', 'tests', 'broken', 'checker'];
+const REPEATABLE = ['protect', 'scope', 'exclude', 'case', 'tests', 'broken', 'checker', 'question'];
+const SWITCHES = ['json', 'all', 'searched'];
 
 export function parseArgs(args, allowed) {
   const flags = Object.fromEntries(REPEATABLE.map((name) => [name, []]));
   for (let i = 0; i < args.length; i++) {
     const name = args[i].replace(/^--/, '');
     if (!args[i].startsWith('--') || !allowed.includes(name)) throw new UsageError(`unknown argument: ${args[i]}`);
-    if (name === 'json') { flags.json = true; continue; }
+    if (SWITCHES.includes(name)) { flags[name] = true; continue; }
     const value = args[++i];
     if (!value?.trim()) throw new UsageError(`--${name} needs a value`);
     if (REPEATABLE.includes(name)) flags[name].push(value);

@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1798852323935,
+  "generatedAt": 1798857296753,
   "version": 3,
   "skills": [
     {
@@ -339,6 +339,17 @@
       "referencesSha256": "5426e2439644bed8ace35a3737e450e22ba7ab0fd46205f73a4fcda6d70cd365",
       "referenceFiles": 3,
       "referenceBytes": 18163,
+      "assetsSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "assetFiles": 0,
+      "assetBytes": 0
+    },
+    {
+      "plugin": "what-if-loop",
+      "sha256": "f6321e1b1ccdf615f782530906560a086e6a6e16a664c33ea25bcea9b2927355",
+      "bytes": 12338,
+      "referencesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "referenceFiles": 0,
+      "referenceBytes": 0,
       "assetsSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "assetFiles": 0,
       "assetBytes": 0

@@ -1416,6 +1416,7 @@ Commands:
   local-fix <project> ...             Prepare an audited target-project worktree fix
   what-if init|measure|audit|status   Score committed attempts (faster, smaller) and decide keep or revert
   what-if open|try|status             Test claims (break, bugs, prove) and record the verdict
+  what-if loop start|next|finish      Run a queue of challenges with a round limit and stop rules
   score --parts ... --weights ...     Compute weighted score (shared utility)
   install [--target T] [--global]     Install xm SKILLs into Cursor/Codex/Kiro/Antigravity/OpenCode
   install --list-installed            List all installed manifests as JSON
