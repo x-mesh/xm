@@ -1055,6 +1055,11 @@ describe('xm inbox after the 30-day archive', () => {
       const { home, cwd, live, archived } = ctx;
       const second = { schema: 'xm.inbox.receipt.v1', id: `receipt-${ID}-dismissed`, toss_id: ID, from_project: 'receiver', to_project: 'sender', terminal_state: 'dismissed', terminal_at: new Date(Date.now() + 1000).toISOString(), summary: 's', verification: '' };
       reopen(ctx, { status: 'dismissed', mem_mesh: { pin_id: 'pin-2' }, receipt: { ...second, transport: 'pending' } });
+      const receipts = join(cwd, '.xm', 'receipts');
+      const [firstFile] = receiptFiles(cwd);
+      const first = JSON.parse(readFileSync(join(receipts, firstFile), 'utf8'));
+      writeFileSync(join(receipts, `${second.id}.json`), JSON.stringify({ ...first, id: second.id, receipt: second }));
+      expect(receiptFiles(cwd)[0]).toBe(`${second.id}.json`);
       const r = runCli(['drop', ID], { home, cwd });
       expect(r.status).toBe(1);
       expect(r.stderr).toContain('xm inbox dedupe');
@@ -1097,6 +1102,22 @@ describe('xm inbox after the 30-day archive', () => {
     });
   });
 
+  test('an older copy of the same receipt does not undo the recorded delivery', () => {
+    withProject((ctx) => {
+      const { home, cwd, live, archived } = ctx;
+      reopen(ctx);
+      const older = readFileSync(archived, 'utf8');
+      rmSync(live);
+      expect(runCli(['receipt', 'record', ID, '--memory-id', 'memory-1'], { home, cwd }).status).toBe(0);
+      const delivered = readFileSync(archived, 'utf8');
+      writeFileSync(live, older);
+      expect(JSON.parse(runCli(['receipt', 'status', ID, '--json'], { home, cwd }).stdout).receipt.transport).toBe('delivered');
+      expect(runCli(['list'], { home, cwd }).status).toBe(0);
+      expect(existsSync(live)).toBe(false);
+      expect(readFileSync(archived, 'utf8')).toBe(delivered);
+    });
+  });
+
   test('dedupe lists reopened copies, and removes them only with --yes', () => {
     withProject((ctx) => {
       const { home, cwd, live, archived } = ctx;
@@ -1114,8 +1135,14 @@ describe('xm inbox after the 30-day archive', () => {
       expect(text).toContain('--yes');
       expect(text).toContain('pin-2');
 
-      const done = JSON.parse(runCli(['dedupe', '--yes', '--json'], { home, cwd }).stdout);
-      expect(done.removed).toBe(true);
+      const refused = runCli(['dedupe', '--yes', '--json'], { home, cwd });
+      expect(refused.status).toBe(1);
+      expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, items: [{ id: ID, removed: false, mcp_calls: { pin_complete: { pin_id: 'pin-2' } } }] });
+      expect(runCli(['dedupe', '--yes', '--pin-completed', 'pin-other'], { home, cwd }).status).toBe(1);
+      expect(existsSync(live)).toBe(true);
+
+      const done = JSON.parse(runCli(['dedupe', '--yes', '--pin-completed', 'pin-2', '--json'], { home, cwd }).stdout);
+      expect(done).toMatchObject({ ok: true, removed: true, items: [{ id: ID, removed: true }] });
       expect(done.items[0].mcp_calls).toEqual({ pin_complete: { pin_id: 'pin-2' } });
       expect(existsSync(live)).toBe(false);
       expect(existsSync(unrelated)).toBe(true);
