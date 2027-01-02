@@ -6,7 +6,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, normalize, posix, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { buildRoot } from './root.mjs';
 import {
@@ -117,7 +117,7 @@ function safeRelativeFile(cwd, file) {
 // the route the same view. A tracked file is still reported, as it is past an ignore rule.
 const XM_STATE_PATH = /(^|\/)\.xm\//;
 
-function gitStatus(cwd) {
+function gitStatusFromRoot(cwd) {
   const result = spawnSync('git', ['status', '--porcelain', '-z', '--untracked-files=all'], { cwd, encoding: 'utf8' });
   if (result.status !== 0) throw new Error(`git status failed: ${(result.stderr || '').trim()}`);
   const fields = String(result.stdout || '').split('\0').filter(Boolean);
@@ -130,6 +130,28 @@ function gitStatus(cwd) {
     if (/[RC]/.test(status) && fields[index + 1]) paths.push(fields[++index]);
   }
   return [...new Set(paths)].sort();
+}
+
+function gitPrefix(cwd) {
+  const result = spawnSync('git', ['rev-parse', '--show-prefix'], { cwd, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`git rev-parse --show-prefix failed: ${(result.stderr || '').trim()}`);
+  return result.stdout.replace(/\n$/, '');
+}
+
+// Porcelain output names files from the repository root, whatever cwd is. Expected files and
+// every hash are relative to cwd, so the names are converted before they are compared or read.
+function gitStatus(cwd) {
+  const paths = gitStatusFromRoot(cwd);
+  const prefix = paths.length ? gitPrefix(cwd) : '';
+  return prefix ? paths.map((file) => posix.relative(`/${prefix}`, `/${file}`)).sort() : paths;
+}
+
+// A fallback reuses the declared files and gate commands of the direct lease, so it runs in the
+// same directory of the current worktree, which can be a clean one that replaced the first.
+function fallbackCwd(cwd, previousCwd) {
+  if (!existsSync(previousCwd)) return cwd;
+  const up = gitPrefix(cwd).replace(/[^/]+/g, '..');
+  return realpathSync(resolve(cwd, up, gitPrefix(previousCwd)));
 }
 
 function gitHead(cwd) {
@@ -652,12 +674,13 @@ function recordStartFailure(decisionId, error, nowMs) {
   }
 }
 
-function createStartLease(input, { cwd, decision, previousLease, fallback }) {
+function createStartLease(input, { cwd: startCwd, decision, previousLease, fallback }) {
   // Checked before the expected files and gate commands: no flag gives a repository its first
   // commit, and an error about a missing gate command invites a placeholder command for a run
   // that still cannot start.
-  const noBaseline = missingBaselineCommit(cwd);
+  const noBaseline = missingBaselineCommit(startCwd);
   if (noBaseline) throw new Error(`route start records HEAD as the baseline, and ${noBaseline}. Create the first commit, then run route start again. An agent asks the user before it creates a repository or a commit.`);
+  const cwd = fallback ? fallbackCwd(startCwd, previousLease.cwd) : startCwd;
   const expectedInput = fallback ? previousLease.expected_files : input.expected_files;
   const expectedFiles = [...new Set((expectedInput || []).map((file) => safeRelativeFile(cwd, file)))].sort();
   if (!expectedFiles.length) throw new Error('at least one expected file is required');
@@ -931,8 +954,9 @@ export function abandonAdaptiveRun(input) {
   if (['finished', 'abandoned', 'closed'].includes(lease.status)) throw new Error(`execution lease is already ${lease.status}`);
   if (!existsSync(lease.cwd)) throw new Error('execution repository is unavailable; lease preserved for manual recovery');
   if (gitHead(lease.cwd) !== lease.baseline_head) throw new Error('cannot abandon after HEAD changed');
-  const changed = gitStatus(lease.cwd);
-  if (JSON.stringify(changed) !== JSON.stringify(lease.baseline_dirty)) {
+  // A lease started in a subdirectory by an earlier version lists its dirty files from the root.
+  const baselineDirty = JSON.stringify(lease.baseline_dirty);
+  if (![gitStatus, gitStatusFromRoot].some((status) => JSON.stringify(status(lease.cwd)) === baselineDirty)) {
     throw new Error('cannot abandon while worktree differs from the recorded baseline');
   }
   const currentDirtyHashes = hashMap(lease.cwd, lease.baseline_dirty);
