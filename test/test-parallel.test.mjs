@@ -63,13 +63,33 @@ test('removes what the tests leave in the temporary directory, also after a fail
   expect(readdirSync(join(repo, 'tmp'))).toEqual([]);
 }, 20_000);
 
-test.each([['SIGINT', 130], ['SIGTERM', 143]])('%s stops the tests and removes the temporary directory', async (signal, code) => {
-  addTest('a.test.mjs', `${LEAK} require('node:fs').writeFileSync(${JSON.stringify(join(repo, 'ready'))}, String(process.pid)); await new Promise((done) => setTimeout(done, 15_000));`.replace('await', 'return'));
-  const child = spawn('node', ['scripts/test-parallel.mjs'], { cwd: repo, env: { ...process.env, TMPDIR: join(repo, 'tmp') } });
-  const closed = new Promise((done) => child.on('close', done));
-  while (!existsSync(join(repo, 'ready')) || !readFileSync(join(repo, 'ready'), 'utf8')) await new Promise((done) => setTimeout(done, 20));
-  child.kill(signal);
-  expect(await closed).toBe(code);
-  expect(readdirSync(join(repo, 'tmp'))).toEqual([]);
-  expect(() => process.kill(Number(readFileSync(join(repo, 'ready'), 'utf8')), 0)).toThrow('ESRCH');
+test('the temporary directory of a test is open to other users like /tmp', () => {
+  addTest('a.test.mjs', "const mode = require('node:fs').statSync(require('node:os').tmpdir()).mode & 0o7777; if (mode !== 0o1777) throw new Error('mode ' + mode.toString(8));");
+  expect(run()).toMatchObject({ code: 0 });
+  expect(run('./a.test.mjs')).toMatchObject({ code: 0 });
+}, 20_000);
+
+test.each([
+  ['SIGINT', 130, []],
+  ['SIGTERM', 143, []],
+  ['SIGTERM', 143, ['./a.test.mjs']],
+])('%s exits with %i, stops the tests and removes the temporary directory (arguments: %j)', async (signal, code, args) => {
+  const ready = join(repo, 'ready');
+  addTest('a.test.mjs', `${LEAK} const child = require('node:child_process').spawn('sleep', ['12'], { stdio: 'inherit' }); writeFileSync(${JSON.stringify(ready)}, process.pid + ' ' + child.pid + '\\n'); return new Promise((done) => setTimeout(done, 12_000));`);
+  const runner = spawn('node', ['scripts/test-parallel.mjs', ...args], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: join(repo, 'tmp') } });
+  const exited = new Promise((done) => runner.on('exit', done));
+  while (!existsSync(ready) || !readFileSync(ready, 'utf8').endsWith('\n')) await new Promise((done) => setTimeout(done, 20));
+  const [bun, descendant] = readFileSync(ready, 'utf8').trim().split(' ').map(Number);
+  const started = performance.now();
+  runner.kill(signal);
+  try {
+    expect(await exited).toBe(code);
+    expect(performance.now() - started).toBeLessThan(8_000);
+    expect(readdirSync(join(repo, 'tmp'))).toEqual([]);
+    expect(() => process.kill(bun, 0)).toThrow('ESRCH');
+    // A direct run shares the terminal's process group, so only a full run stops what the tests started.
+    if (!args.length) expect(spawnSync('ps', ['-o', 'stat=', '-p', String(descendant)], { encoding: 'utf8' }).stdout.trim()).toMatch(/^Z?$|^Z/);
+  } finally {
+    try { process.kill(descendant, 'SIGKILL'); } catch { /* already stopped */ }
+  }
 }, 20_000);

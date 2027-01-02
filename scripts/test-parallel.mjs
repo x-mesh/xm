@@ -13,7 +13,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
+import { availableParallelism, constants, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -62,7 +62,8 @@ const isFullRun = !positionals.length && Object.keys(options).every((name) => na
 
 // The name is short because tests put Unix sockets, whose paths are limited to about 100 bytes, below it.
 const temp = mkdtempSync(join(tmpdir(), 'xm-t-'));
-chmodSync(temp, 0o711); // some tests run a child as another user
+const SHARED_TEMP_MODE = 0o1777; // like /tmp, because some tests run a child as another user
+chmodSync(temp, SHARED_TEMP_MODE);
 const children = new Set();
 let stopping = false;
 
@@ -79,9 +80,11 @@ process.on('exit', () => removeTemp(temp));
 for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
   process.on(signal, async () => {
     stopping = true;
-    const closed = [...children].map((child) => new Promise((done) => child.on('close', done)));
-    for (const child of children) child.kill('SIGKILL');
-    await Promise.all(closed);
+    const alive = [...children].filter((child) => child.pid && child.exitCode === null && child.signalCode === null);
+    // 'exit' and not 'close': a process that a test started can hold the output pipe open.
+    const exited = alive.map((child) => new Promise((done) => child.on('exit', done)));
+    for (const child of alive) process.kill(isFullRun ? -child.pid : child.pid, 'SIGKILL');
+    await Promise.all(exited);
     process.exit(code);
   });
 }
@@ -89,8 +92,10 @@ for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]
 if (!isFullRun) {
   const child = spawn('bun', ['test', ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, TMPDIR: temp } });
   children.add(child);
-  const code = await new Promise((done, fail) => child.on('error', fail).on('close', done));
-  process.exit(code ?? 1);
+  const code = await new Promise((done, fail) => child.on('error', fail).on('close', (status, signal) => {
+    if (!stopping) done(status ?? 128 + constants.signals[signal]);
+  }));
+  process.exit(code);
 }
 const jobs = options.jobs === undefined ? availableParallelism() : Number(options.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error('--jobs must be a positive integer');
@@ -135,9 +140,10 @@ function runGroup(group, id) {
   const junitPath = join(temp, `${id}.xml`);
   const groupTemp = join(temp, String(id));
   mkdirSync(groupTemp);
+  chmodSync(groupTemp, SHARED_TEMP_MODE);
   return new Promise((resolve) => {
     const args = ['test', '--timeout', options.timeout, '--reporter=junit', `--reporter-outfile=${junitPath}`, ...(group.pattern ? ['--test-name-pattern', group.pattern] : []), ...group.files.map((file) => `./${file}`)];
-    const child = spawn('bun', args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: groupTemp } });
+    const child = spawn('bun', args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: { ...process.env, TMPDIR: groupTemp } });
     children.add(child);
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
